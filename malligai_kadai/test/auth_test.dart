@@ -52,6 +52,8 @@ class FakeAuthGateway implements AuthGateway {
   String? lastNewUsername;
   String? lastInvoiceKey;
   List<InvoiceCartItem> lastInvoiceItems = [];
+  String? lastUpdatedInvoiceId;
+  List<InvoiceCartItem> lastUpdatedInvoiceItems = [];
 
   @override
   Future<AuthUser> currentUser(String token) async {
@@ -107,6 +109,10 @@ class FakeAuthGateway implements AuthGateway {
       sellingPrice: draft.sellingPrice,
       mrp: draft.mrp,
       sellingQuantity: draft.sellingQuantity,
+      quantityIncrement: draft.quantityIncrement?.trim().isEmpty == true
+          ? null
+          : draft.quantityIncrement,
+      sellingUnits: draft.sellingUnits ?? const [],
       openingStockQuantity: draft.openingStockQuantity,
       stockQuantity: draft.openingStockQuantity,
       gstRate: draft.gstRate,
@@ -127,6 +133,10 @@ class FakeAuthGateway implements AuthGateway {
       sellingPrice: draft.sellingPrice,
       mrp: draft.mrp,
       sellingQuantity: draft.sellingQuantity,
+      quantityIncrement: draft.quantityIncrement?.trim().isEmpty == true
+          ? null
+          : draft.quantityIncrement,
+      sellingUnits: draft.sellingUnits ?? const [],
       openingStockQuantity: draft.openingStockQuantity,
       gstRate: draft.gstRate,
     );
@@ -272,6 +282,7 @@ class FakeAuthGateway implements AuthGateway {
           (product) => product.id == item.productId,
         );
         return SavedInvoiceItem(
+          productId: item.productId,
           productName: product.name,
           sku: product.sku,
           unit: product.unit,
@@ -285,6 +296,64 @@ class FakeAuthGateway implements AuthGateway {
     );
     savedInvoices[idempotencyKey] = invoice;
     return invoice;
+  }
+
+  @override
+  Future<SavedInvoice> updateInvoice({
+    required String id,
+    required String idempotencyKey,
+    required List<InvoiceCartItem> items,
+    required String saleStateCode,
+    String discountAmount = '0.00',
+    required List<InvoicePayment> payments,
+    String invoiceType = 'retail',
+    String customerName = '',
+    String customerAddress = '',
+    String customerGstin = '',
+    String placeOfSupply = '',
+  }) async {
+    lastUpdatedInvoiceId = id;
+    lastUpdatedInvoiceItems = items;
+    lastInvoiceItems = items;
+    lastPayments = payments;
+    final existing = await findInvoiceById(id);
+    final updated = SavedInvoice(
+      id: existing.id,
+      invoiceNumber: existing.invoiceNumber,
+      cashierName: existing.cashierName,
+      subtotal: existing.subtotal,
+      grandTotal: existing.grandTotal,
+      discountAmount: discountAmount,
+      createdAt: existing.createdAt,
+      items: items.map((item) {
+        final product = productItems.firstWhere(
+          (product) => product.id == item.productId,
+        );
+        return SavedInvoiceItem(
+          productId: item.productId,
+          productName: product.name,
+          sku: product.sku,
+          unit: product.unit,
+          unitPrice: item.unitPrice,
+          quantity: item.quantity,
+          lineTotal: existing.grandTotal,
+          hsnCode: item.hsnCode ?? '',
+          gstRate: item.gstRate ?? product.gstRate,
+        );
+      }).toList(),
+      payments: payments,
+      replayed: false,
+      invoiceType: invoiceType,
+      customerName: customerName,
+      customerAddress: customerAddress,
+      customerGstin: customerGstin,
+      placeOfSupply: placeOfSupply,
+    );
+    final entry = savedInvoices.entries.firstWhere(
+      (entry) => entry.value.id == id,
+    );
+    savedInvoices[entry.key] = updated;
+    return updated;
   }
 
   @override
@@ -504,6 +573,7 @@ void main() {
           home: InvoiceHistoryScreen(
             billingGateway: billing,
             printerGateway: printer,
+            productGateway: billing,
             canManage: true,
           ),
         ),
@@ -581,6 +651,129 @@ void main() {
     },
   );
 
+  testWidgets('edits a saved invoice after confirmation without renumbering', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final billing = FakeAuthGateway();
+    billing.productItems.addAll(const [
+      ProductItem(
+        id: '1',
+        name: 'Rice',
+        sku: 'RICE',
+        category: 'Food',
+        unit: 'kg',
+        sellingPrice: '10.00',
+        gstRate: '0.00',
+      ),
+      ProductItem(
+        id: '2',
+        name: 'Tea',
+        sku: 'TEA',
+        category: 'Drinks',
+        unit: 'piece',
+        sellingPrice: '2.00',
+        gstRate: '0.00',
+      ),
+      ProductItem(
+        id: '3',
+        name: 'Oil',
+        sku: 'OIL',
+        category: 'Food',
+        unit: 'litre',
+        sellingPrice: '5.00',
+        gstRate: '0.00',
+      ),
+    ]);
+    billing.savedInvoices['original-key'] = const SavedInvoice(
+      id: '42',
+      invoiceNumber: 'INV-TEST-0042',
+      cashierName: 'till',
+      subtotal: '14.00',
+      grandTotal: '14.00',
+      createdAt: '2026-10-19T12:00:00Z',
+      items: [
+        SavedInvoiceItem(
+          productId: '1',
+          productName: 'Rice',
+          sku: 'RICE',
+          unit: 'kg',
+          unitPrice: '10.000000',
+          quantity: '1.000',
+          lineTotal: '10.00',
+        ),
+        SavedInvoiceItem(
+          productId: '2',
+          productName: 'Tea',
+          sku: 'TEA',
+          unit: 'piece',
+          unitPrice: '2.000000',
+          quantity: '2.000',
+          lineTotal: '4.00',
+        ),
+      ],
+      payments: [InvoicePayment(method: 'cash', amount: '14.00')],
+      replayed: false,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: InvoiceHistoryScreen(
+          billingGateway: billing,
+          printerGateway: FakeReceiptPrinterGateway(),
+          productGateway: billing,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('editInvoice-42')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Edit INV-TEST-0042'), findsOneWidget);
+    expect(find.text('Item'), findsOneWidget);
+    expect(find.text('Qty'), findsOneWidget);
+    expect(find.text('Unit'), findsOneWidget);
+    expect(find.text('Price'), findsOneWidget);
+    expect(find.text('Total'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('quantityInput-1-kg')), '2');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('remove-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('addToCart-3')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('saveInvoiceButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('confirmUpdateInvoiceButton')), findsOneWidget);
+    expect(billing.lastUpdatedInvoiceId, isNull);
+    await tester.tap(find.text('Continue editing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('saveInvoiceButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirmUpdateInvoiceButton')));
+    await tester.pumpAndSettle();
+
+    expect(billing.lastUpdatedInvoiceId, '42');
+    expect(billing.lastUpdatedInvoiceItems.map((item) => item.productId), [
+      '1',
+      '3',
+    ]);
+    expect(billing.lastUpdatedInvoiceItems.map((item) => item.quantity), [
+      '2.000',
+      '1.000',
+    ]);
+    expect(billing.lastPayments!.single.amount, '25.00');
+    expect(
+      billing.savedInvoices['original-key']!.invoiceNumber,
+      'INV-TEST-0042',
+    );
+    expect(find.text('INV-TEST-0042'), findsOneWidget);
+  });
+
   testWidgets('shows invoice deletion errors and keeps the invoice listed', (
     tester,
   ) async {
@@ -605,6 +798,7 @@ void main() {
         home: InvoiceHistoryScreen(
           billingGateway: billing,
           printerGateway: FakeReceiptPrinterGateway(),
+          productGateway: billing,
           canManage: true,
         ),
       ),
@@ -925,6 +1119,10 @@ void main() {
       find.byKey(const Key('productQuantityField')),
       '100',
     );
+    expect(
+      find.byKey(const Key('productQuantityIncrementField')),
+      findsNothing,
+    );
     await tester.enterText(
       find.byKey(const Key('productPurchasePriceField')),
       '50.00',
@@ -937,6 +1135,12 @@ void main() {
       find.byKey(const Key('productSellingPriceField')),
       '8.00',
     );
+    expect(find.text('Optional alternate selling units'), findsNothing);
+    expect(
+      find.byKey(const Key('addAlternateSellingUnitButton')),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('alternateUnitName-0')), findsNothing);
     expect(find.byKey(const Key('productStockField')), findsNothing);
     expect(find.byKey(const Key('productThresholdField')), findsNothing);
     expect(find.byKey(const Key('productGstField')), findsNothing);
@@ -947,9 +1151,20 @@ void main() {
     expect(find.text('Sell ₹8.00 / 100 gm'), findsOneWidget);
     expect(find.text('Buy ₹50.00'), findsOneWidget);
     expect(gateway.productItems.single.openingStockQuantity, '1000');
+    expect(gateway.productItems.single.quantityIncrement, isNull);
+    expect(gateway.productItems.single.sellingUnits, isEmpty);
 
     await tester.tap(find.byKey(const Key('editProduct-10')));
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('productQuantityIncrementField')),
+      findsNothing,
+    );
+    expect(find.text('Optional alternate selling units'), findsNothing);
+    expect(
+      find.byKey(const Key('addAlternateSellingUnitButton')),
+      findsNothing,
+    );
     await tester.enterText(
       find.byKey(const Key('productSellingPriceField')),
       '10.00',
@@ -957,6 +1172,7 @@ void main() {
     await tester.tap(find.byKey(const Key('saveProductButton')));
     await tester.pumpAndSettle();
     expect(find.text('Sell ₹10.00 / 100 gm'), findsOneWidget);
+    expect(gateway.productItems.single.sellingUnits, isEmpty);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -1452,6 +1668,118 @@ void main() {
     expect(find.text('Grand Total: ₹2.23'), findsOneWidget);
   });
 
+  testWidgets(
+    'bulk order shows saved product measurements separately from order quantities',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final gateway = FakeAuthGateway();
+      gateway.productItems.addAll(const [
+        ProductItem(
+          id: '601',
+          name: 'Chilli Powder',
+          sku: '',
+          category: 'Grocery',
+          unit: 'g',
+          sellingPrice: '50.00',
+          sellingQuantity: '100.000',
+          gstRate: '0.00',
+        ),
+        ProductItem(
+          id: '602',
+          name: 'Rice',
+          sku: '',
+          category: 'Grocery',
+          unit: 'kg',
+          sellingPrice: '230.00',
+          sellingQuantity: '2.000',
+          gstRate: '0.00',
+        ),
+        ProductItem(
+          id: '603',
+          name: 'Coffee Powder',
+          sku: '',
+          category: 'Grocery',
+          unit: 'packet',
+          sellingPrice: '30.00',
+          sellingQuantity: '1.000',
+          gstRate: '0.00',
+        ),
+        ProductItem(
+          id: '604',
+          name: 'Juice Bottle',
+          sku: '',
+          category: 'Beverages',
+          unit: 'ml',
+          sellingPrice: '55.00',
+          sellingQuantity: '750.000',
+          gstRate: '0.00',
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BulkOrderScreen(
+            productGateway: gateway,
+            billingGateway: gateway,
+            receiptPrinterGateway: FakeReceiptPrinterGateway(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final (productId, unitLabel, priceLabel) in [
+        ('601', 'gm', '₹50.00 / 100 gm'),
+        ('602', 'kg', '₹230.00 / 2 kg'),
+        ('603', 'packet', '₹30.00 / 1 packet'),
+        ('604', 'ml', '₹55.00 / 750 ml'),
+      ]) {
+        expect(
+          tester
+              .widget<Text>(find.byKey(Key('bulkProductUnit-$productId')))
+              .data,
+          unitLabel,
+        );
+        expect(
+          tester
+              .widget<Text>(find.byKey(Key('bulkProductPriceUnit-$productId')))
+              .data,
+          priceLabel,
+        );
+        await tester.tap(find.byKey(Key('bulkAdd-$productId')));
+      }
+      await tester.pumpAndSettle();
+
+      for (final (productId, measurement) in [
+        ('601', '100 gm'),
+        ('602', '2 kg'),
+        ('603', '1 packet'),
+        ('604', '750 ml'),
+      ]) {
+        expect(
+          tester.widget<Text>(find.byKey(Key('bulkUnit-$productId'))).data,
+          measurement,
+        );
+      }
+
+      final quantityField = find.byKey(const Key('bulkQuantity-601'));
+      await tester.ensureVisible(quantityField);
+      await tester.enterText(quantityField, '50');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(find.byKey(const Key('bulkUnit-601'))).data,
+        '100 gm',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('bulkTotals-601'))).data,
+        contains('Amount: ₹2500.00'),
+      );
+    },
+  );
+
   testWidgets('billing quantity plus and minus controls update the cart', (
     tester,
   ) async {
@@ -1490,13 +1818,19 @@ void main() {
           .initialValue,
       '6',
     );
+    expect(find.text('Item'), findsOneWidget);
+    expect(find.text('Qty'), findsOneWidget);
+    expect(find.text('Unit'), findsOneWidget);
+    expect(find.text('Price'), findsOneWidget);
+    expect(find.text('Total'), findsOneWidget);
+    expect(find.text('gm'), findsWidgets);
     await tester.tap(find.byKey(const Key('increaseQuantity-44')));
     await tester.pumpAndSettle();
     expect(
       tester
           .widget<TextFormField>(find.byKey(const Key('quantityInput-44-g')))
           .initialValue,
-      '12',
+      '56',
     );
     await tester.tap(find.byKey(const Key('decreaseQuantity-44')));
     await tester.pumpAndSettle();
@@ -1547,6 +1881,7 @@ void main() {
           .initialValue,
       '1',
     );
+    expect(find.text('1 kg'), findsOneWidget);
     expect(
       tester.widget<Text>(find.byKey(const Key('lineTotal-34'))).data,
       '₹80.00',
@@ -1558,7 +1893,11 @@ void main() {
       tester
           .widget<TextFormField>(find.byKey(const Key('quantityInput-34-kg')))
           .initialValue,
-      '2',
+      '1.5',
+    );
+    expect(
+      tester.widget<Text>(find.byKey(const Key('lineTotal-34'))).data,
+      '₹120.00',
     );
 
     await tester.tap(find.byKey(const Key('addToCart-34')));
@@ -1567,15 +1906,15 @@ void main() {
       tester
           .widget<TextFormField>(find.byKey(const Key('quantityInput-34-kg')))
           .initialValue,
-      '3',
+      '2',
     );
     expect(
       tester.widget<Text>(find.byKey(const Key('summary-subtotal'))).data,
-      '₹240.00',
+      '₹160.00',
     );
     await tester.tap(find.byKey(const Key('saveInvoiceButton')));
     await tester.pumpAndSettle();
-    expect(gateway.lastInvoiceItems.single.quantity, '3.000');
+    expect(gateway.lastInvoiceItems.single.quantity, '2.000');
   });
 
   testWidgets('configured selling quantity prices proportional weight sales', (
@@ -1829,7 +2168,7 @@ void main() {
         category: 'Drinks',
         unit: 'piece',
         purchasePrice: null,
-        sellingPrice: '2.50',
+        sellingPrice: '10.00',
         gstRate: '5.00',
       ),
     );
@@ -1839,7 +2178,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('addToCart-33')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('amount-33')), '10.00');
     expect(find.byKey(const Key('manualGstAmountField')), findsNothing);
     await tester.pumpAndSettle();
 

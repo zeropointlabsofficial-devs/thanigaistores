@@ -90,18 +90,12 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
   }
 
   BigInt _amountFor(Map<String, Object> item) {
-    final product = item['product'] as ProductItem;
-    final selling = _quantityMilli(product.sellingQuantity);
     final quantity = _quantityMilli(item['quantity'] as String);
-    if (selling <= BigInt.zero) return BigInt.zero;
     final price = _cents(item['unitPrice'] as String);
-    return (price * quantity + selling ~/ BigInt.from(2)) ~/ selling;
+    return (price * quantity + BigInt.from(500)) ~/ BigInt.from(1000);
   }
 
-  ({BigInt taxable, BigInt gst}) _taxFor(
-    BigInt amount,
-    String rate,
-  ) {
+  ({BigInt taxable, BigInt gst}) _taxFor(BigInt amount, String rate) {
     final rateHundredths = _cents(rate);
     if (!_gstEnabled || rateHundredths == BigInt.zero) {
       return (taxable: amount, gst: BigInt.zero);
@@ -115,9 +109,7 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
     }
     return (
       taxable: amount,
-      gst:
-          (amount * rateHundredths + BigInt.from(5000)) ~/
-          BigInt.from(10000),
+      gst: (amount * rateHundredths + BigInt.from(5000)) ~/ BigInt.from(10000),
     );
   }
 
@@ -127,13 +119,13 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
   BigInt get _taxable => _cart.values.fold(
     BigInt.zero,
     (sum, item) =>
-        sum +
-        _taxFor(_amountFor(item), item['gstRate'] as String).taxable,
+        sum + _taxFor(_amountFor(item), item['gstRate'] as String).taxable,
   );
 
   BigInt get _gst => _cart.values.fold(
     BigInt.zero,
-    (sum, item) => sum + _taxFor(_amountFor(item), item['gstRate'] as String).gst,
+    (sum, item) =>
+        sum + _taxFor(_amountFor(item), item['gstRate'] as String).gst,
   );
 
   BigInt get _grandTotal =>
@@ -154,7 +146,7 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
         product.id,
         () => {
           'product': product,
-          'quantity': formatSellingQuantity(product.sellingQuantity),
+          'quantity': '1',
           'unitPrice': product.sellingPrice,
           'hsnCode': '',
           'gstRate': '',
@@ -194,8 +186,7 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
         setState(() => _error = 'Enter a valid Price for every product.');
         return;
       }
-      if (hsnCode.length > 20 ||
-          !RegExp(r'^[A-Za-z0-9]*$').hasMatch(hsnCode)) {
+      if (hsnCode.length > 20 || !RegExp(r'^[A-Za-z0-9]*$').hasMatch(hsnCode)) {
         setState(() => _error = 'Enter a valid HSN code (letters or digits).');
         return;
       }
@@ -221,6 +212,7 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
               productId: product.id,
               quantity: entry.value['quantity'] as String,
               unitPrice: entry.value['unitPrice'] as String,
+              sellingUnit: 'Original Unit',
               hsnCode: (entry.value['hsnCode'] as String).trim(),
               gstRate: entry.value['gstRate'] as String,
             );
@@ -232,9 +224,7 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
         saleStateCode: _saleStateCode,
         discountAmount: '0.00',
         gstAmount: '0.00',
-        payments: [
-          InvoicePayment(method: 'cash', amount: _money(_grandTotal)),
-        ],
+        payments: [InvoicePayment(method: 'cash', amount: _money(_grandTotal))],
         invoiceType: 'bulk',
         customerName: _businessName.text.trim(),
         customerAddress: _customerAddress.text,
@@ -308,10 +298,28 @@ class _BulkOrderScreenState extends State<BulkOrderScreen> {
                         final product = _products[index];
                         return ListTile(
                           title: Text(product.name),
-                          trailing: IconButton(
-                            key: Key('bulkAdd-${product.id}'),
-                            onPressed: () => _add(product),
-                            icon: const Icon(Icons.add_circle_outline),
+                          subtitle: Text(
+                            displayProductUnit(product.unit),
+                            key: Key('bulkProductUnit-${product.id}'),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '₹${product.sellingPrice} / '
+                                '${formatSellingQuantity(product.sellingQuantity)} '
+                                '${displayProductUnit(product.unit)}',
+                                key: Key('bulkProductPriceUnit-${product.id}'),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              IconButton(
+                                key: Key('bulkAdd-${product.id}'),
+                                onPressed: () => _add(product),
+                                icon: const Icon(Icons.add_circle_outline),
+                              ),
+                            ],
                           ),
                         );
                       },
@@ -485,9 +493,19 @@ class _BulkCartRow extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    product.name,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product.name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '${formatSellingQuantity(product.sellingQuantity)} '
+                        '${displayProductUnit(product.unit)}',
+                        key: Key('bulkUnit-${product.id}'),
+                      ),
+                    ],
                   ),
                 ),
                 IconButton(
@@ -555,7 +573,9 @@ class _BulkCartRow extends StatelessWidget {
     width: width,
     child: TextFormField(
       initialValue: value,
-      key: Key('bulk${field[0].toUpperCase()}${field.substring(1)}-${product.id}'),
+      key: Key(
+        'bulk${field[0].toUpperCase()}${field.substring(1)}-${product.id}',
+      ),
       keyboardType: decimal
           ? const TextInputType.numberWithOptions(decimal: true)
           : TextInputType.text,

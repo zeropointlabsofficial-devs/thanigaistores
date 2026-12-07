@@ -2,7 +2,13 @@ import { PoolClient } from 'pg';
 import { HttpError } from './auth';
 import { insertAuditEvent } from './audit';
 import { getDatabasePool } from './database';
-import { Product, ProductInput, ProductRepository, ProductUnit } from './product-types';
+import {
+  Product,
+  ProductInput,
+  ProductRepository,
+  ProductUnit,
+  SellingUnitConfig,
+} from './product-types';
 
 interface ProductRow {
   id: string;
@@ -14,6 +20,8 @@ interface ProductRow {
   selling_price: string;
   mrp: string | null;
   selling_quantity: string;
+  quantity_increment: string | null;
+  selling_units: SellingUnitConfig[];
   opening_stock_quantity: string;
   stock_quantity: string;
   hsn_code: string;
@@ -24,7 +32,7 @@ interface ProductRow {
 
 const columns = `
   id, name, sku, category, unit,
-  purchase_price, selling_price, mrp, selling_quantity, opening_stock_quantity,
+  purchase_price, selling_price, mrp, selling_quantity, quantity_increment, selling_units, opening_stock_quantity,
   stock_quantity, hsn_code, gst_rate, created_at, updated_at
 `;
 
@@ -39,6 +47,8 @@ function toProduct(row: ProductRow): Product {
     sellingPrice: row.selling_price,
     mrp: row.mrp,
     sellingQuantity: row.selling_quantity,
+    quantityIncrement: row.quantity_increment,
+    sellingUnits: row.selling_units ?? [],
     openingStockQuantity: row.opening_stock_quantity,
     stockQuantity: row.stock_quantity,
     hsnCode: row.hsn_code,
@@ -75,11 +85,11 @@ export const postgresProductRepository: ProductRepository = {
     return inTransaction(async (client) => {
       const result = await client.query<ProductRow>(
         `INSERT INTO products (
-           name, sku, category, unit, purchase_price, selling_price, mrp, selling_quantity,
+           name, sku, category, unit, purchase_price, selling_price, mrp, selling_quantity, quantity_increment, selling_units,
            opening_stock_quantity,
            stock_quantity, low_stock_threshold, hsn_code, gst_rate
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 0, $10, $11)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $11, 0, $12, $13)
          RETURNING ${columns}`,
         [
           input.name,
@@ -90,6 +100,8 @@ export const postgresProductRepository: ProductRepository = {
           input.sellingPrice,
           input.mrp ?? null,
           input.sellingQuantity,
+          input.quantityIncrement ?? null,
+          JSON.stringify(input.sellingUnits ?? []),
           input.openingStockQuantity ?? '0.000',
           input.hsnCode ?? '',
           input.gstRate,
@@ -169,6 +181,8 @@ export const postgresProductRepository: ProductRepository = {
            selling_price = $7,
            mrp = $8,
            selling_quantity = $9,
+           quantity_increment = CASE WHEN $12::boolean THEN $13::numeric ELSE quantity_increment END,
+           selling_units = COALESCE($14::jsonb, selling_units),
            hsn_code = $10,
            gst_rate = $11,
            updated_at = NOW()
@@ -186,6 +200,11 @@ export const postgresProductRepository: ProductRepository = {
           input.sellingQuantity,
           input.hsnCode ?? '',
           input.gstRate,
+          input.quantityIncrement !== undefined,
+          input.quantityIncrement ?? null,
+          input.sellingUnits === undefined
+            ? null
+            : JSON.stringify(input.sellingUnits),
         ],
       );
       const row = result.rows[0];

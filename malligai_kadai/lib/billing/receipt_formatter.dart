@@ -126,91 +126,70 @@ class ReceiptFormatter {
       if (invoice.gstin.isNotEmpty) pair('GSTIN: ${invoice.gstin}', '');
       divider();
 
-      const snoWidth = 4;
-      const hsnWidth = 10;
-      const itemWidth = 20;
-      const quantityWidth = 8;
-      const unitWidth = 7;
-      const rateWidth = 9;
-      const gstRateWidth = 7;
-      const gstAmountWidth = 8;
+      const itemWidth = 22;
+      const sellingUnitWidth = 13;
+      const unitWidth = 10;
+      const quantityWidth = 7;
+      const priceWidth = 12;
+      const totalWidth = 11;
       lines.add(
-        'S.No'.padRight(snoWidth) +
-            'HSN/SAC'.padRight(hsnWidth) +
-            'Item'.padRight(itemWidth) +
-            'Qty'.padRight(quantityWidth) +
+        'Item'.padRight(itemWidth) +
+            'Selling Unit'.padRight(sellingUnitWidth) +
             'Unit'.padRight(unitWidth) +
-            'Net Rate'.padRight(rateWidth) +
-            'GST %'.padRight(gstRateWidth) +
-            'GST Amt'.padRight(gstAmountWidth) +
-            'Total'.padLeft(7),
-      );
-      divider();
-      for (var index = 0; index < invoice.items.length; index++) {
-        final item = invoice.items[index];
-        final serial = '${index + 1}'.padRight(snoWidth);
-        final hsn = item.hsnCode.padRight(hsnWidth);
-        final names = _wrap(item.productName, itemWidth);
-        final quantity = _displayQuantity(item.quantity)
-            .padRight(quantityWidth);
-        final unit = displayProductUnit(item.unit).padRight(unitWidth);
-        final rate = _formatUnitPrice(item.unitPrice).padRight(rateWidth);
-        final gstRate = '${item.gstRate}%'.padRight(gstRateWidth);
-        final gstAmount =
-            (item.igstAmount != '0.00'
-                    ? item.igstAmount
-                    : (() {
-                        final cents =
-                            _toCents(item.cgstAmount) +
-                            _toCents(item.sgstAmount);
-                        return '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
-                      })())
-                .padRight(gstAmountWidth);
-        final total = _formatMoney(item.lineTotal).padLeft(7);
-        final rowCount = names.length;
-        for (var index = 0; index < rowCount; index++) {
-          final name = index < names.length ? names[index] : '';
-          lines.add(
-            serial +
-                hsn +
-                name.padRight(itemWidth) +
-                (index == 0 ? quantity : ''.padRight(quantityWidth)) +
-                (index == 0 ? unit : ''.padRight(unitWidth)) +
-                (index == 0 ? rate : ''.padRight(rateWidth)) +
-                (index == 0 ? gstRate : ''.padRight(gstRateWidth)) +
-                (index == 0 ? gstAmount : ''.padRight(gstAmountWidth)) +
-                (index == 0 ? total : ''.padLeft(7)),
-          );
-        }
-      }
-    } else {
-      pair('Bill No:', '#${invoice.invoiceNumber}');
-      pair('Date:', _formatDate(invoice.createdAt, slash: true));
-      pair('Cashier:', invoice.cashierName);
-      divider();
-      final quantityWidth = columns == 30 ? 6 : 8;
-      final priceWidth = columns == 30 ? 7 : 9;
-      final amountWidth = columns == 30 ? 7 : 9;
-      final itemWidth = columns - quantityWidth - priceWidth - amountWidth - 3;
-      final widths = [itemWidth, quantityWidth, priceWidth, amountWidth];
-      _appendTableRow(
-        lines,
-        ['Item', 'Qty', 'Price', 'Total'],
-        widths,
-        rightAligned: const [false, true, true, true],
+            'Qty'.padRight(quantityWidth) +
+            'Price'.padRight(priceWidth) +
+            'Total'.padLeft(totalWidth),
       );
       divider();
       for (final item in invoice.items) {
         _appendTableRow(
           lines,
           [
-            item.productName,
+            _invoiceItemText(item),
+            _invoiceSellingUnitText(item),
+            _invoiceUnitText(item),
+            _displayQuantity(item.quantity),
+            _formatUnitPrice(item.unitPrice),
+            _formatMoney(item.lineTotal),
+          ],
+          const [
+            itemWidth,
+            sellingUnitWidth,
+            unitWidth,
+            quantityWidth,
+            priceWidth,
+            totalWidth,
+          ],
+          rightAligned: const [false, false, false, true, true, true],
+        );
+      }
+    } else {
+      pair('Bill No:', '#${invoice.invoiceNumber}');
+      pair('Date:', _formatDate(invoice.createdAt, slash: true));
+      pair('Cashier:', invoice.cashierName);
+      divider();
+      final widths = columns == 30
+          ? const [7, 5, 2, 6, 6]
+          : const [16, 8, 4, 6, 6];
+      _appendTableRow(
+        lines,
+        ['Item', 'Selling Unit', 'Qty', 'Price', 'Total'],
+        widths,
+        rightAligned: const [false, false, true, true, true],
+      );
+      divider();
+      for (final item in invoice.items) {
+        _appendTableRow(
+          lines,
+          [
+            _invoiceItemText(item),
+            _invoiceSellingUnitAndUnitText(item),
             _displayQuantity(item.quantity),
             _formatUnitPrice(item.unitPrice),
             _formatMoney(item.lineTotal),
           ],
           widths,
-          rightAligned: const [false, true, true, true],
+          rightAligned: const [false, false, true, true, true],
         );
       }
     }
@@ -320,10 +299,46 @@ class ReceiptFormatter {
     return '$whole.${fractionalText.replaceFirst(RegExp(r'0+$'), '')}';
   }
 
+  static String _invoiceItemText(SavedInvoiceItem item) {
+    if (item.hsnCode.isEmpty) return item.productName;
+    return '${item.productName} · HSN ${item.hsnCode} · GST ${item.gstRate}%';
+  }
+
+  static bool isOriginalSellingUnit(SavedInvoiceItem item) {
+    final sellingUnit = item.sellingUnit?.trim();
+    return sellingUnit == null ||
+        sellingUnit.isEmpty ||
+        sellingUnit.toLowerCase() == 'original unit' ||
+        sellingUnit.toLowerCase() == item.unit.trim().toLowerCase();
+  }
+
+  static String _invoiceSellingUnitText(SavedInvoiceItem item) {
+    final sellingUnit = item.sellingUnit;
+    if (isOriginalSellingUnit(item)) return '';
+    if (sellingUnit == null) return '';
+    return displayProductUnit(sellingUnit);
+  }
+
+  static String _invoiceUnitText(SavedInvoiceItem item) {
+    final unitMeasurement = item.unitMeasurement;
+    if (unitMeasurement != null && unitMeasurement.isNotEmpty) {
+      return unitMeasurement;
+    }
+    final packSize = item.packSize;
+    return packSize == null
+        ? displayProductUnit(item.unit)
+        : '${formatSellingQuantity(packSize)} ${displayProductUnit(item.unit)}';
+  }
+
+  static String _invoiceSellingUnitAndUnitText(SavedInvoiceItem item) {
+    final unitText = _invoiceUnitText(item);
+    final sellingUnitText = _invoiceSellingUnitText(item);
+    return sellingUnitText.isEmpty ? unitText : '$sellingUnitText / $unitText';
+  }
+
   static String _displayQuantity(String value) {
-    final quantity = double.tryParse(value);
-    if (quantity == null || !quantity.isFinite) return value;
-    return quantity.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+    if (!RegExp(r'^\d+(?:\.\d+)?$').hasMatch(value)) return value;
+    return value.replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
   static String _formatMoney(String value) {

@@ -6,7 +6,7 @@ export interface AuditEntry {
   action: string;
   entityType: string;
   entityId?: string | null;
-  details?: Record<string, string | number | boolean | null>;
+  details?: Record<string, unknown>;
 }
 
 export async function insertAuditEvent(

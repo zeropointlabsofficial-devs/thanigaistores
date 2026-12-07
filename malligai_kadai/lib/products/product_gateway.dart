@@ -33,6 +33,48 @@ String formatSellingQuantity(String value) {
   return fraction.isEmpty ? parts[0] : '${parts[0]}.$fraction';
 }
 
+class SellingUnitOption {
+  const SellingUnitOption({
+    required this.name,
+    required this.packSize,
+    this.price,
+    this.quantityIncrement,
+  });
+
+  final String name;
+  final String packSize;
+  final String? price;
+  final String? quantityIncrement;
+
+  factory SellingUnitOption.fromJson(Object? value) {
+    if (value is! Map<String, dynamic> ||
+        value['name'] is! String ||
+        value['packSize'] == null ||
+        value['packSize'] is Map ||
+        value['packSize'] is List ||
+        value['price'] is Map ||
+        value['price'] is List ||
+        value['quantityIncrement'] is Map ||
+        value['quantityIncrement'] is List) {
+      throw const ProductFailure('The API returned an invalid selling unit.');
+    }
+    return SellingUnitOption(
+      name: value['name'] as String,
+      packSize: value['packSize'].toString(),
+      price: value['price']?.toString(),
+      quantityIncrement: value['quantityIncrement']?.toString(),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'name': name.trim(),
+    'packSize': packSize.trim(),
+    if (price?.trim().isNotEmpty == true) 'price': price!.trim(),
+    if (quantityIncrement?.trim().isNotEmpty == true)
+      'quantityIncrement': quantityIncrement!.trim(),
+  };
+}
+
 class ProductItem {
   const ProductItem({
     required this.id,
@@ -44,6 +86,8 @@ class ProductItem {
     required this.sellingPrice,
     this.mrp,
     this.sellingQuantity = '1.000',
+    this.quantityIncrement,
+    this.sellingUnits = const [],
     this.openingStockQuantity = '0.000',
     this.stockQuantity = '0.000',
     this.hsnCode = '',
@@ -59,6 +103,8 @@ class ProductItem {
   final String sellingPrice;
   final String? mrp;
   final String sellingQuantity;
+  final String? quantityIncrement;
+  final List<SellingUnitOption> sellingUnits;
   final String openingStockQuantity;
   final String stockQuantity;
   final String hsnCode;
@@ -67,6 +113,11 @@ class ProductItem {
   factory ProductItem.fromJson(Object? json) {
     if (json is! Map<String, dynamic>) {
       throw const ProductFailure('The API returned an invalid product.');
+    }
+    if (json['sellingUnits'] != null && json['sellingUnits'] is! List) {
+      throw const ProductFailure(
+        'The API returned an invalid selling unit list.',
+      );
     }
 
     String text(String key) {
@@ -91,6 +142,14 @@ class ProductItem {
       sellingQuantity: json['sellingQuantity'] == null
           ? '1.000'
           : text('sellingQuantity'),
+      quantityIncrement: json['quantityIncrement'] == null
+          ? null
+          : text('quantityIncrement'),
+      sellingUnits: json['sellingUnits'] == null
+          ? const []
+          : (json['sellingUnits'] as List)
+                .map(SellingUnitOption.fromJson)
+                .toList(growable: false),
       openingStockQuantity: json['openingStockQuantity'] == null
           ? '0.000'
           : text('openingStockQuantity'),
@@ -113,6 +172,8 @@ class ProductDraft {
     required this.sellingPrice,
     this.mrp,
     this.sellingQuantity = '1.000',
+    this.quantityIncrement,
+    this.sellingUnits,
     this.openingStockQuantity = '0.000',
     this.hsnCode = '',
     required this.gstRate,
@@ -126,6 +187,8 @@ class ProductDraft {
   final String sellingPrice;
   final String? mrp;
   final String sellingQuantity;
+  final String? quantityIncrement;
+  final List<SellingUnitOption>? sellingUnits;
   final String openingStockQuantity;
   final String hsnCode;
   final String gstRate;
@@ -139,6 +202,12 @@ class ProductDraft {
     'sellingPrice': sellingPrice.trim(),
     'mrp': mrp?.trim().isEmpty == true ? null : mrp?.trim(),
     'sellingQuantity': sellingQuantity.trim(),
+    if (quantityIncrement != null)
+      'quantityIncrement': quantityIncrement!.trim().isEmpty
+          ? null
+          : quantityIncrement!.trim(),
+    if (sellingUnits != null)
+      'sellingUnits': sellingUnits!.map((unit) => unit.toJson()).toList(),
     'openingStockQuantity': openingStockQuantity.trim(),
     'hsnCode': hsnCode.trim(),
     'gstRate': gstRate.trim(),

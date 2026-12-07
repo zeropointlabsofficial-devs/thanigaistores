@@ -127,6 +127,17 @@ export function validateInvoiceRequest(
 
     let hsnCode: string | undefined;
     let gstRate: string | undefined;
+    let sellingUnit: string | undefined;
+    if (value.sellingUnit !== undefined) {
+      if (
+        typeof value.sellingUnit !== 'string' ||
+        !value.sellingUnit.trim() ||
+        value.sellingUnit.trim().length > 64
+      ) {
+        throw new HttpError(400, 'Selling unit must contain 1-64 characters.');
+      }
+      sellingUnit = value.sellingUnit.trim();
+    }
     if (value.hsnCode !== undefined || value.gstRate !== undefined) {
       if (invoiceType !== 'bulk') {
         throw new HttpError(
@@ -160,6 +171,7 @@ export function validateInvoiceRequest(
       productId: value.productId,
       quantity: milliToQuantity(quantityMilli),
       ...(unitPrice === undefined ? {} : { unitPrice }),
+      ...(sellingUnit === undefined ? {} : { sellingUnit }),
       ...(hsnCode === undefined ? {} : { hsnCode }),
       ...(gstRate === undefined ? {} : { gstRate }),
     };
@@ -244,6 +256,19 @@ export function configuredLineTotalCents(
   }
   const amount = priceToCents(unitPrice) * quantityToMilli(quantity);
   return (amount + configuredMilli / 2n) / configuredMilli;
+}
+
+export function configuredPackPriceCents(
+  basePrice: string,
+  packSize: string,
+  baseQuantity: string,
+): bigint | null {
+  const packSizeMilli = quantityToMilli(packSize);
+  const baseQuantityMilli = quantityToMilli(baseQuantity);
+  if (packSizeMilli <= 0n || baseQuantityMilli <= 0n) return null;
+  return (
+    priceToCents(basePrice) * packSizeMilli + baseQuantityMilli / 2n
+  ) / baseQuantityMilli;
 }
 
 export function unitPriceMicros(

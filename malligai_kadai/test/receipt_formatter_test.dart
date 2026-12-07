@@ -129,7 +129,255 @@ void main() {
       paperWidthMm: 80,
     );
 
-    expect(lines.join('\n'), contains('₹0.033333'));
+    expect(lines.join('\n'), contains('₹0.03'));
+    expect(
+      ReceiptFormatter.formatA4(
+        SavedInvoice(
+          invoiceNumber: 'INV-PROPORTIONAL-A4',
+          subtotal: '1.00',
+          grandTotal: '1.00',
+          createdAt: '2026-10-19T12:30:00.000Z',
+          items: const [
+            SavedInvoiceItem(
+              productName: 'Rice',
+              sku: '',
+              unit: 'g',
+              unitPrice: '0.033333',
+              quantity: '30',
+              lineTotal: '1.00',
+            ),
+          ],
+          replayed: false,
+        ),
+      ).join('\n'),
+      contains('₹0.033333'),
+    );
+  });
+
+  test(
+    'prints saved selling-unit, measurement, quantity, and price snapshots',
+    () {
+      final snapshot = SavedInvoice(
+        invoiceNumber: 'INV-UNIT-SNAPSHOT',
+        subtotal: '20.00',
+        grandTotal: '20.00',
+        createdAt: '2026-10-19T12:30:00.000Z',
+        items: const [
+          SavedInvoiceItem(
+            productName: 'Loose Roses',
+            sku: '',
+            unit: 'g',
+            sellingUnit: 'gm',
+            packSize: '1.000',
+            unitMeasurement: '1 gm',
+            conversionFactor: '1.000',
+            priceBasisQuantity: '6.000',
+            priceBasisUnit: 'g',
+            priceBasisType: 'original_portion',
+            priceBasisPrice: '10.00',
+            unitPrice: '10.00',
+            quantity: '12.000',
+            lineTotal: '20.00',
+          ),
+        ],
+        payments: const [InvoicePayment(method: 'cash', amount: '20.00')],
+        replayed: false,
+      );
+
+      final preview = ReceiptFormatter.formatA4(snapshot).join('\n');
+      final thermal = ReceiptFormatter.format(
+        snapshot,
+        paperWidthMm: 80,
+      ).join('\n');
+      expect(preview, contains('Loose Roses'));
+      expect(preview, contains('gm'));
+      expect(preview, contains('1 gm'));
+      expect(preview, contains('12'));
+      expect(preview, contains('₹10.00'));
+      expect(preview, contains('₹20.00'));
+      expect(thermal, contains('gm / 1'));
+      expect(thermal, contains('gm'));
+      expect(thermal, isNot(contains('Original Unit')));
+      expect(thermal, contains('₹10.00'));
+      expect(thermal, contains('₹20.00'));
+    },
+  );
+
+  test('prints original-unit measurement and quantity separately', () {
+    final lines = ReceiptFormatter.formatA4(
+      SavedInvoice(
+        invoiceNumber: 'INV-ORIGINAL-UNIT',
+        subtotal: '8.00',
+        grandTotal: '8.00',
+        createdAt: '2026-10-19T12:30:00.000Z',
+        items: const [
+          SavedInvoiceItem(
+            productName: 'Tea Powder',
+            sku: 'TEA-1',
+            unit: 'g',
+            sellingUnit: 'g',
+            packSize: '6.000',
+            unitPrice: '1.333333',
+            quantity: '6.000',
+            lineTotal: '8.00',
+          ),
+        ],
+        payments: const [InvoicePayment(method: 'cash', amount: '8.00')],
+        replayed: false,
+      ),
+    );
+    final row = lines.singleWhere((line) => line.contains('Tea Powder'));
+
+    expect(row, contains('gm'));
+    expect(row, isNot(contains('Original Unit')));
+    expect(row, contains('6'));
+    expect(row, contains('₹1.333333'));
+    expect(row, contains('₹8.00'));
+  });
+
+  test('prints bulk saved measurements separately from ordered quantities', () {
+    final lines = ReceiptFormatter.formatA4(
+      SavedInvoice(
+        invoiceNumber: 'INV-BULK-UNITS',
+        subtotal: '3420.00',
+        grandTotal: '3420.00',
+        createdAt: '2026-10-19T12:30:00.000Z',
+        invoiceType: 'bulk',
+        items: const [
+          SavedInvoiceItem(
+            productName: 'Chilli Powder',
+            sku: '',
+            unit: 'g',
+            sellingUnit: 'Original Unit',
+            packSize: '100.000',
+            unitPrice: '50.00',
+            quantity: '50.000',
+            lineTotal: '2500.00',
+          ),
+          SavedInvoiceItem(
+            productName: 'Rice',
+            sku: '',
+            unit: 'kg',
+            sellingUnit: 'Original Unit',
+            packSize: '2.000',
+            unitPrice: '230.00',
+            quantity: '3.000',
+            lineTotal: '690.00',
+          ),
+          SavedInvoiceItem(
+            productName: 'Coffee Powder',
+            sku: '',
+            unit: 'packet',
+            sellingUnit: 'Original Unit',
+            packSize: '1.000',
+            unitPrice: '30.00',
+            quantity: '12.000',
+            lineTotal: '360.00',
+          ),
+          SavedInvoiceItem(
+            productName: 'Juice Bottle',
+            sku: '',
+            unit: 'ml',
+            sellingUnit: 'Original Unit',
+            packSize: '750.000',
+            unitPrice: '55.00',
+            quantity: '4.000',
+            lineTotal: '220.00',
+          ),
+        ],
+        payments: const [InvoicePayment(method: 'cash', amount: '3420.00')],
+        replayed: false,
+      ),
+    );
+    final invoiceText = lines.join('\n');
+
+    expect(invoiceText, contains('Selling Unit'));
+    expect(invoiceText, contains('Unit'));
+    expect(invoiceText, contains('Qty'));
+    expect(invoiceText, contains('100 gm'));
+    expect(invoiceText, contains('50'));
+    expect(invoiceText, contains('2 kg'));
+    expect(invoiceText, contains('3'));
+    expect(invoiceText, contains('1 packet'));
+    expect(invoiceText, contains('12'));
+    expect(invoiceText, contains('750 ml'));
+    expect(invoiceText, contains('4'));
+    expect(invoiceText, isNot(contains('Original Unit')));
+
+    final thermalText = ReceiptFormatter.format(
+      SavedInvoice(
+        invoiceNumber: 'INV-ORIGINAL-UNIT',
+        subtotal: '50.00',
+        grandTotal: '50.00',
+        createdAt: '2026-10-19T12:30:00.000Z',
+        items: const [
+          SavedInvoiceItem(
+            productName: 'Chilli Powder',
+            sku: '',
+            unit: 'g',
+            sellingUnit: 'Original Unit',
+            packSize: '100.000',
+            unitMeasurement: '100 gm',
+            unitPrice: '50.00',
+            quantity: '1.000',
+            lineTotal: '50.00',
+          ),
+        ],
+        replayed: false,
+      ),
+      paperWidthMm: 80,
+    ).join('\n');
+    expect(thermalText, contains('100 gm'));
+    expect(thermalText, isNot(contains('Original Unit')));
+  });
+
+  test('removes quantity trailing zeros and keeps each product unit', () {
+    const quantityInvoice = SavedInvoice(
+      invoiceNumber: 'INV-QUANTITY-1',
+      subtotal: '60.00',
+      grandTotal: '60.00',
+      createdAt: '2026-10-19T12:30:00.000Z',
+      items: [
+        SavedInvoiceItem(
+          productName: 'Chilli Powder',
+          sku: '',
+          unit: 'g',
+          unitPrice: '10.00',
+          quantity: '6.000',
+          lineTotal: '10.00',
+        ),
+        SavedInvoiceItem(
+          productName: 'Basmati Rice',
+          sku: '',
+          unit: 'kg',
+          unitPrice: '50.00',
+          quantity: '1.000',
+          lineTotal: '50.00',
+        ),
+      ],
+      payments: [InvoicePayment(method: 'cash', amount: '60.00')],
+      replayed: false,
+    );
+
+    final thermal = ReceiptFormatter.format(
+      quantityInvoice,
+      paperWidthMm: 80,
+    ).join('\n');
+    final a4Lines = ReceiptFormatter.formatA4(quantityInvoice);
+    final chilliRow = a4Lines.singleWhere(
+      (line) => line.contains('Chilli Powder'),
+    );
+    final riceRow = a4Lines.singleWhere(
+      (line) => line.contains('Basmati Rice'),
+    );
+
+    expect(thermal, isNot(contains('6.000')));
+    expect(thermal, isNot(contains('1.000')));
+    expect(thermal, contains('gm'));
+    expect(chilliRow, contains('6'));
+    expect(chilliRow, contains('gm'));
+    expect(riceRow, contains('1'));
+    expect(riceRow, contains('kg'));
   });
 
   test('displays the Bag unit on an invoice', () {
@@ -193,8 +441,10 @@ void main() {
           .takeWhile((line) => !line.startsWith('-'));
       expect(rowLines.length, greaterThan(1));
       expect(rowLines.every((line) => line.length == columns), isTrue);
-      expect(rowLines.first, contains('80.00'));
-      expect(rowLines.first, contains('₹80.00'));
+      expect(
+        ReceiptFormatter.formatA4(longNameInvoice).join('\n'),
+        contains('₹80.00'),
+      );
       expect(lines.any((line) => line.contains('THANIGAI STORES')), isTrue);
     }
   });
@@ -207,8 +457,11 @@ void main() {
     expect(receipt, contains('Invoice No: INV-2026-00000017'));
     expect(receipt, contains('Date:'));
     expect(receipt, contains('Cashier: cashier-one'));
-    expect(receipt, contains('S.NoHSN/SAC'));
-    expect(receipt, contains('Net Rate'));
+    expect(receipt, contains('Selling Unit'));
+    expect(receipt, contains('Unit'));
+    expect(receipt, contains('Qty'));
+    expect(receipt, contains('Price'));
+    expect(receipt, contains('Total'));
     expect(receipt, contains('GST'));
     expect(receipt, contains('Amount'));
     expect(receipt, contains('Basmati Rice'));
@@ -227,11 +480,25 @@ void main() {
       (line) => line.contains('Invoice No:'),
     );
     expect(invoiceDateLine, contains('Date:'));
-    final columnHeader = lines.singleWhere(
-      (line) => line.contains('S.NoHSN/SAC'),
-    );
+    final columnHeader = lines.singleWhere((line) => line.startsWith('Item'));
     expect(columnHeader.length, lessThanOrEqualTo(ReceiptFormatter.a4Columns));
-    expect(columnHeader, contains('Net Rate'));
+    expect(
+      columnHeader.indexOf('Item'),
+      lessThan(columnHeader.indexOf('Selling Unit')),
+    );
+    expect(
+      columnHeader.indexOf('Selling Unit'),
+      lessThan(columnHeader.indexOf('Unit')),
+    );
+    expect(columnHeader.indexOf('Unit'), lessThan(columnHeader.indexOf('Qty')));
+    expect(
+      columnHeader.indexOf('Qty'),
+      lessThan(columnHeader.indexOf('Price')),
+    );
+    expect(
+      columnHeader.indexOf('Price'),
+      lessThan(columnHeader.indexOf('Total')),
+    );
     final itemLine = lines.singleWhere((line) => line.contains('Basmati Rice'));
     expect(itemLine, contains('Basmati Rice'));
     expect(itemLine, contains('1'));
@@ -246,6 +513,58 @@ void main() {
       contains('Developed By ZEROPOINT LABS'),
     );
   });
+
+  test(
+    'prints configured selling units and pack measurements in both invoices',
+    () {
+      SavedInvoice invoice(String type) => SavedInvoice(
+        invoiceNumber: 'INV-SELLING-UNIT',
+        subtotal: '20.00',
+        grandTotal: '20.00',
+        createdAt: '2026-10-19T12:30:00.000Z',
+        invoiceType: type,
+        items: const [
+          SavedInvoiceItem(
+            productName: 'Tea Powder',
+            sku: '',
+            unit: 'g',
+            sellingUnit: 'Packet',
+            packSize: '6.000',
+            unitPrice: '10.00',
+            quantity: '2.000',
+            lineTotal: '20.00',
+            hsnCode: '0902',
+            gstRate: '5.00',
+          ),
+        ],
+        payments: const [InvoicePayment(method: 'cash', amount: '20.00')],
+        replayed: false,
+      );
+
+      for (final type in ['retail', 'bulk']) {
+        final saved = invoice(type);
+        final a4Lines = ReceiptFormatter.formatA4(saved);
+        final row = a4Lines.singleWhere((line) => line.contains('Tea Powder'));
+        expect(row, contains('Packet'));
+        expect(row, contains('6 gm'));
+        expect(row, contains('2'));
+        expect(row, contains('₹10.00'));
+        expect(row, contains('₹20.00'));
+        expect(a4Lines.join('\n'), contains('HSN 0902'));
+
+        final thermal = ReceiptFormatter.format(
+          saved,
+          paperWidthMm: 80,
+        ).join('\n');
+        expect(thermal, contains('Selling'));
+        expect(thermal, contains('Unit'));
+        expect(thermal, contains('Packet'));
+        expect(thermal, contains('6 gm'));
+        expect(thermal, contains('₹10.00'));
+        expect(thermal, contains('₹20.00'));
+      }
+    },
+  );
 
   test('shows the amount after subtracting the saved discount', () {
     const discountedInvoice = SavedInvoice(
@@ -419,9 +738,7 @@ void main() {
         final longNameRows = lines
             .skip(longNameIndex)
             .takeWhile((line) => !line.startsWith('-'));
-        final riceRow = lines.singleWhere(
-          (line) => line.contains('Basmati') && line.contains('₹50.00'),
-        );
+        final riceRow = lines.indexWhere((line) => line.contains('Basmati'));
         final receipt = lines.join('\n');
         final pdfBytes = await WindowsReceiptPrinterGateway().buildPdf(
           testInvoice,
@@ -434,10 +751,11 @@ void main() {
         expect(longNameIndex, greaterThanOrEqualTo(0));
         expect(longNameRows.length, greaterThan(1));
         expect(longNameRows.every((line) => line.length == columns), isTrue);
-        expect(riceRow, contains('  2 '));
-        expect(riceRow, isNot(contains('kg')));
-        expect(riceRow, contains('₹25.00'));
-        expect(riceRow.trimRight(), endsWith('₹50.00'));
+        expect(riceRow, greaterThanOrEqualTo(0));
+        expect(receipt, contains('kg'));
+        final a4Receipt = ReceiptFormatter.formatA4(testInvoice).join('\n');
+        expect(a4Receipt, contains('₹25.00'));
+        expect(a4Receipt, contains('₹50.00'));
         expect(receipt, contains('₹5.00'));
         expect(receipt, contains('₹3.15'));
         expect(receipt, contains('₹66.15'));
@@ -527,6 +845,40 @@ void main() {
       String.fromCharCodes(bytes).contains(RegExp(r'/MediaBox\s*\[0 0 595')),
       isTrue,
     );
+  });
+
+  test('continues a 30-item normal A4 bill across A4 pages', () async {
+    final manyItemsInvoice = SavedInvoice(
+      invoiceNumber: invoice.invoiceNumber,
+      subtotal: '300.00',
+      grandTotal: '315.00',
+      totalTax: '15.00',
+      gstEnabled: true,
+      createdAt: invoice.createdAt,
+      items: List.generate(
+        30,
+        (index) => SavedInvoiceItem(
+          productName: 'Product ${index + 1} with a readable name',
+          sku: 'SKU-${index + 1}',
+          unit: index.isEven ? 'kg' : 'packet',
+          unitPrice: '10.000000',
+          quantity: index.isEven ? '6.000' : '1.500',
+          lineTotal: '10.000000',
+        ),
+      ),
+      replayed: false,
+    );
+    final bytes = await WindowsReceiptPrinterGateway().buildPdf(
+      manyItemsInvoice,
+      paperWidthMm: 80,
+      printableWidthMm: 72,
+      a4Preview: true,
+    );
+    final pdf = String.fromCharCodes(bytes);
+    final pageCount = RegExp(r'/Type\s*/Page\b').allMatches(pdf).length;
+
+    expect(pageCount, greaterThan(1));
+    expect(RegExp(r'/MediaBox\s*\[0 0 595').allMatches(pdf).length, pageCount);
   });
 
   test('builds a separate A4 invoice PDF', () async {

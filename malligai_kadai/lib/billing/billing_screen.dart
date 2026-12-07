@@ -15,68 +15,43 @@ class BillingScreen extends StatefulWidget {
     required this.productGateway,
     required this.billingGateway,
     required this.receiptPrinterGateway,
+    this.editingInvoice,
   });
 
   final ProductGateway productGateway;
   final BillingGateway billingGateway;
   final ReceiptPrinterGateway receiptPrinterGateway;
+  final SavedInvoice? editingInvoice;
 
   @override
   State<BillingScreen> createState() => _BillingScreenState();
 }
 
-BigInt? _parseQuantityInput(String value, String baseUnit, String inputUnit) {
+BigInt? _parseQuantityInput(String value) {
   final trimmed = value.trim();
   if (!RegExp(r'^\d+(?:\.\d{0,3})?$').hasMatch(trimmed)) return null;
   final parts = trimmed.split('.');
-  final inputMilli =
-      BigInt.parse(parts[0]) * BigInt.from(1000) +
+  return BigInt.parse(parts[0]) * BigInt.from(1000) +
       BigInt.parse((parts.length > 1 ? parts[1] : '').padRight(3, '0'));
-  if (baseUnit == inputUnit) return inputMilli;
-  if (baseUnit == 'kg' && inputUnit == 'g') {
-    if (inputMilli % BigInt.from(1000) != BigInt.zero) return null;
-    return inputMilli ~/ BigInt.from(1000);
-  }
-  if (baseUnit == 'g' && inputUnit == 'kg') {
-    return inputMilli * BigInt.from(1000);
-  }
-  if (baseUnit == 'litre' && inputUnit == 'ml') {
-    if (inputMilli % BigInt.from(1000) != BigInt.zero) return null;
-    return inputMilli ~/ BigInt.from(1000);
-  }
-  if (baseUnit == 'ml' && inputUnit == 'litre') {
-    return inputMilli * BigInt.from(1000);
-  }
-  return null;
 }
 
 String _displayQuantity(_CartLine line) {
-  var quantityMilli = BigInt.from(line.quantityMilli);
-  if (line.product.unit == 'kg' && line.selectedUnit == 'g') {
-    quantityMilli *= BigInt.from(1000);
-  } else if (line.product.unit == 'g' && line.selectedUnit == 'kg') {
-    final kgMilli = quantityMilli;
-    final whole = kgMilli ~/ BigInt.from(1000000);
-    final fraction = (kgMilli % BigInt.from(1000000)) ~/ BigInt.from(1000);
-    return '$whole.${fraction.toString().padLeft(3, '0')}'.replaceFirst(
-      RegExp(r'\.?0+$'),
-      '',
-    );
-  } else if (line.product.unit == 'litre' && line.selectedUnit == 'ml') {
-    quantityMilli *= BigInt.from(1000);
-  } else if (line.product.unit == 'ml' && line.selectedUnit == 'litre') {
-    final litreMilli = quantityMilli;
-    final whole = litreMilli ~/ BigInt.from(1000000);
-    final fraction = (litreMilli % BigInt.from(1000000)) ~/ BigInt.from(1000);
-    return '$whole.${fraction.toString().padLeft(3, '0')}'.replaceFirst(
-      RegExp(r'\.?0+$'),
-      '',
-    );
-  }
+  final quantityMilli = BigInt.from(line.quantityMilli);
   final value =
       '${quantityMilli ~/ BigInt.from(1000)}.'
       '${(quantityMilli % BigInt.from(1000)).toString().padLeft(3, '0')}';
   return value.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+String _originalUnitLabel(ProductItem product) =>
+    displayProductUnit(product.unit);
+
+enum _LinePriceMode {
+  originalPortion,
+  measurementPortion,
+  configuredUnit,
+  derivedPack,
+  legacyUnitPrice,
 }
 
 class _CartLine {
@@ -84,21 +59,72 @@ class _CartLine {
     this.product,
     this.quantityMilli,
     this.unitPrice, {
-    this.quantityUnit,
+    required this.sellingUnit,
+    required this.packSize,
+    required this.unitMeasurement,
+    required this.conversionFactorMilli,
+    required this.priceBasisQuantityMilli,
+    required this.priceBasisPrice,
+    required this.priceMode,
+    required this.quantityIncrementMilli,
+    this.editingSavedLineTotalCents,
+    this.editingSavedQuantityMilli,
+    this.usesOriginalUnitPricing = false,
+    this.usesLegacyOriginalMeasurementPricing = false,
+    this.hsnCode,
+    this.gstRate,
   });
 
   final ProductItem product;
   final int quantityMilli;
   final String unitPrice;
-  final String? quantityUnit;
+  final String sellingUnit;
+  final String packSize;
+  final String unitMeasurement;
+  final int conversionFactorMilli;
+  final int priceBasisQuantityMilli;
+  final String priceBasisPrice;
+  final _LinePriceMode priceMode;
+  final int quantityIncrementMilli;
+  final BigInt? editingSavedLineTotalCents;
+  final int? editingSavedQuantityMilli;
+  final bool usesOriginalUnitPricing;
+  final bool usesLegacyOriginalMeasurementPricing;
+  final String? hsnCode;
+  final String? gstRate;
 
-  String get selectedUnit => quantityUnit ?? product.unit;
+  String get selectedUnit => product.unit;
 
-  _CartLine withQuantity(int value) =>
-      _CartLine(product, value, unitPrice, quantityUnit: quantityUnit);
-
-  _CartLine withQuantityUnit(String value) =>
-      _CartLine(product, quantityMilli, unitPrice, quantityUnit: value);
+  _CartLine withQuantity(
+    int value, {
+    bool? usesLegacyOriginalMeasurementPricing,
+    int? quantityIncrementMilli,
+    BigInt? editingSavedLineTotalCents,
+    int? editingSavedQuantityMilli,
+  }) => _CartLine(
+    product,
+    value,
+    unitPrice,
+    sellingUnit: sellingUnit,
+    packSize: packSize,
+    unitMeasurement: unitMeasurement,
+    conversionFactorMilli: conversionFactorMilli,
+    priceBasisQuantityMilli: priceBasisQuantityMilli,
+    priceBasisPrice: priceBasisPrice,
+    priceMode: priceMode,
+    quantityIncrementMilli:
+        quantityIncrementMilli ?? this.quantityIncrementMilli,
+    editingSavedLineTotalCents:
+        editingSavedLineTotalCents ?? this.editingSavedLineTotalCents,
+    editingSavedQuantityMilli:
+        editingSavedQuantityMilli ?? this.editingSavedQuantityMilli,
+    usesOriginalUnitPricing: usesOriginalUnitPricing,
+    usesLegacyOriginalMeasurementPricing:
+        usesLegacyOriginalMeasurementPricing ??
+        this.usesLegacyOriginalMeasurementPricing,
+    hsnCode: hsnCode,
+    gstRate: gstRate,
+  );
 }
 
 class _BillingScreenState extends State<BillingScreen> {
@@ -127,7 +153,11 @@ class _BillingScreenState extends State<BillingScreen> {
   @override
   void initState() {
     super.initState();
-    _searchProducts();
+    if (widget.editingInvoice == null) {
+      _searchProducts();
+    } else {
+      _loadEditingInvoice(widget.editingInvoice!);
+    }
     _loadGstSettings();
   }
 
@@ -192,6 +222,156 @@ class _BillingScreenState extends State<BillingScreen> {
     }
   }
 
+  Future<void> _loadEditingInvoice(SavedInvoice invoice) async {
+    try {
+      final products = await widget.productGateway.searchProducts('');
+      final productsById = {
+        for (final product in products) product.id: product,
+      };
+      final editedCart = <String, _CartLine>{};
+      for (final item in invoice.items) {
+        final product = productsById[item.productId];
+        final quantity = _tryQuantityMilli(item.quantity);
+        final savedSellingUnit = item.sellingUnit;
+        final isOriginalUnitSentinel =
+            savedSellingUnit?.toLowerCase() == 'original unit';
+        final usesOriginalUnitPricing =
+            product != null && isOriginalUnitSentinel;
+        final usesLegacyOriginalMeasurementPricing =
+            product != null &&
+            !usesOriginalUnitPricing &&
+            (savedSellingUnit == null ||
+                _isProductUnitLabel(item.unit, savedSellingUnit));
+        final unitPriceMicros = _tryUnitPriceMicros(item.unitPrice);
+        final savedPackSize = item.packSize ?? '1.000';
+        final savedConversionFactor = item.conversionFactor ?? savedPackSize;
+        final savedPriceBasisQuantity =
+            item.priceBasisQuantity ?? savedPackSize;
+        final hasSavedPriceBasis =
+            item.conversionFactor != null &&
+            item.priceBasisQuantity != null &&
+            item.priceBasisType != null &&
+            item.priceBasisPrice != null;
+        if (product == null ||
+            quantity == null ||
+            quantity <= BigInt.zero ||
+            unitPriceMicros == null) {
+          throw const BillingFailure(
+            'A product or saved selling-unit value from this invoice is no longer available for editing.',
+          );
+        }
+        if (unitPriceMicros <= BigInt.zero) {
+          throw const BillingFailure(
+            'A saved product price could not be restored for editing.',
+          );
+        }
+        final savedLineTotalCents = _tryPriceCents(item.lineTotal);
+        if (savedLineTotalCents == null || savedLineTotalCents < BigInt.zero) {
+          throw const BillingFailure(
+            'A saved invoice line total could not be restored for editing.',
+          );
+        }
+        if (!hasSavedPriceBasis) {
+          final originalLine = _originalLineForEditing(
+            product,
+            hsnCode: item.hsnCode,
+            gstRate: invoice.invoiceType == 'bulk'
+                ? item.gstRate
+                : product.gstRate,
+          );
+          final unitToRebuild = usesLegacyOriginalMeasurementPricing
+              ? product.unit
+              : savedSellingUnit ?? 'Original Unit';
+          final rebuiltLine = _buildSellingUnitLine(
+            originalLine,
+            unitToRebuild,
+          );
+          editedCart[product.id] = rebuiltLine.withQuantity(
+            quantity.toInt(),
+            usesLegacyOriginalMeasurementPricing:
+                usesLegacyOriginalMeasurementPricing,
+            quantityIncrementMilli: 1000,
+            editingSavedLineTotalCents: savedLineTotalCents,
+            editingSavedQuantityMilli: quantity.toInt(),
+          );
+          continue;
+        }
+        final snapshotPriceMode = switch (item.priceBasisType) {
+          'original_portion' =>
+            _isMeasurementUnit(savedSellingUnit ?? '')
+                ? _LinePriceMode.measurementPortion
+                : _LinePriceMode.originalPortion,
+          'configured_unit' => _LinePriceMode.configuredUnit,
+          'derived_pack' => _LinePriceMode.derivedPack,
+          _ => _LinePriceMode.legacyUnitPrice,
+        };
+        final savedUnitPrice = item.unitPrice;
+        editedCart[product.id] = _CartLine(
+          product,
+          quantity.toInt(),
+          savedUnitPrice,
+          sellingUnit: usesOriginalUnitPricing
+              ? _originalUnitLabel(product)
+              : savedSellingUnit ?? 'Original Unit',
+          packSize: savedPackSize,
+          unitMeasurement:
+              item.unitMeasurement ??
+              '${formatSellingQuantity(savedPackSize)} ${displayProductUnit(item.unit)}',
+          conversionFactorMilli:
+              _tryQuantityMilli(savedConversionFactor)?.toInt() ?? 1000,
+          priceBasisQuantityMilli:
+              _tryQuantityMilli(savedPriceBasisQuantity)?.toInt() ?? 1000,
+          priceBasisPrice: item.priceBasisPrice ?? savedUnitPrice,
+          priceMode: snapshotPriceMode,
+          quantityIncrementMilli: 1000,
+          editingSavedLineTotalCents: savedLineTotalCents,
+          editingSavedQuantityMilli: quantity.toInt(),
+          usesOriginalUnitPricing: usesOriginalUnitPricing,
+          usesLegacyOriginalMeasurementPricing:
+              usesLegacyOriginalMeasurementPricing,
+          hsnCode: item.hsnCode,
+          gstRate: invoice.invoiceType == 'bulk'
+              ? item.gstRate
+              : product.gstRate,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _results = products;
+        _cart
+          ..clear()
+          ..addAll(editedCart);
+        _discountController.text = invoice.discountAmount;
+        if (invoice.payments.length == 1) {
+          _paymentMode = invoice.payments.single.method;
+          for (final controller in _splitAmounts.values) {
+            controller.clear();
+          }
+        } else {
+          _paymentMode = 'split';
+          for (final method in const ['cash', 'upi', 'card']) {
+            final matching = invoice.payments.where(
+              (value) => value.method == method,
+            );
+            _splitAmounts[method]!.text = matching.isEmpty
+                ? ''
+                : matching.first.amount;
+          }
+        }
+      });
+    } on ProductFailure catch (error) {
+      if (mounted) setState(() => _billingError = error.message);
+    } on BillingFailure catch (error) {
+      if (mounted) setState(() => _billingError = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _billingError = 'Could not load products for invoice editing.',
+        );
+      }
+    }
+  }
+
   void _onSearchChanged(String _) {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 250), _searchProducts);
@@ -205,19 +385,159 @@ class _BillingScreenState extends State<BillingScreen> {
         BigInt.parse((parts.length > 1 ? parts[1] : '').padRight(2, '0'));
   }
 
+  BigInt? _tryUnitPriceMicros(String value) {
+    final trimmed = value.trim();
+    if (!RegExp(r'^\d+(?:\.\d{0,6})?$').hasMatch(trimmed)) return null;
+    final parts = trimmed.split('.');
+    return BigInt.parse(parts[0]) * BigInt.from(1000000) +
+        BigInt.parse((parts.length > 1 ? parts[1] : '').padRight(6, '0'));
+  }
+
   BigInt _lineTotalCents(_CartLine line) {
-    final unitPriceCents = _tryPriceCents(line.unitPrice);
-    final sellingQuantityMilli = _tryQuantityMilli(
-      line.product.sellingQuantity,
-    );
-    if (unitPriceCents == null ||
-        sellingQuantityMilli == null ||
-        sellingQuantityMilli <= BigInt.zero) {
+    final savedLineTotalCents = line.editingSavedLineTotalCents;
+    final savedQuantityMilli = line.editingSavedQuantityMilli;
+    if (savedLineTotalCents != null &&
+        savedQuantityMilli != null &&
+        savedQuantityMilli > 0) {
+      return _roundedRatio(
+        savedLineTotalCents * BigInt.from(line.quantityMilli),
+        BigInt.from(savedQuantityMilli),
+      );
+    }
+    final unitPriceMicros = _tryUnitPriceMicros(line.unitPrice);
+    if (unitPriceMicros == null || unitPriceMicros <= BigInt.zero) {
       return BigInt.zero;
     }
-    return (unitPriceCents * BigInt.from(line.quantityMilli) +
-            sellingQuantityMilli ~/ BigInt.from(2)) ~/
-        sellingQuantityMilli;
+    final quantityMilli = BigInt.from(line.quantityMilli);
+    if (line.priceMode == _LinePriceMode.legacyUnitPrice ||
+        line.priceMode == _LinePriceMode.configuredUnit) {
+      return _roundedRatio(
+        unitPriceMicros * quantityMilli,
+        BigInt.from(10000000),
+      );
+    }
+    final basisPriceCents = _tryPriceCents(line.priceBasisPrice);
+    if (basisPriceCents == null ||
+        basisPriceCents <= BigInt.zero ||
+        line.priceBasisQuantityMilli <= 0) {
+      return BigInt.zero;
+    }
+    return _roundedRatio(
+      basisPriceCents * quantityMilli * BigInt.from(line.conversionFactorMilli),
+      BigInt.from(1000) * BigInt.from(line.priceBasisQuantityMilli),
+    );
+  }
+
+  BigInt _roundedRatio(BigInt numerator, BigInt denominator) =>
+      (numerator + denominator ~/ BigInt.from(2)) ~/ denominator;
+
+  bool _isProductUnitLabel(String unit, String name) {
+    final normalizedName = name.trim().toLowerCase();
+    return normalizedName == unit.toLowerCase() ||
+        normalizedName == displayProductUnit(unit).toLowerCase();
+  }
+
+  bool _isMeasurementUnit(String unit) => _measurementDimension(unit) != null;
+
+  String? _measurementDimension(String unit) {
+    switch (unit.trim().toLowerCase()) {
+      case 'g':
+      case 'gm':
+      case 'gram':
+      case 'grams':
+      case 'kg':
+      case 'kilogram':
+      case 'kilograms':
+        return 'mass';
+      case 'ml':
+      case 'millilitre':
+      case 'millilitres':
+      case 'milliliter':
+      case 'milliliters':
+      case 'l':
+      case 'litre':
+      case 'litres':
+      case 'liter':
+      case 'liters':
+        return 'volume';
+      default:
+        return null;
+    }
+  }
+
+  int? _canonicalMeasurementFactor(String unit) {
+    switch (unit.trim().toLowerCase()) {
+      case 'g':
+      case 'gm':
+      case 'gram':
+      case 'grams':
+      case 'ml':
+      case 'millilitre':
+      case 'millilitres':
+      case 'milliliter':
+      case 'milliliters':
+        return 1;
+      case 'kg':
+      case 'kilogram':
+      case 'kilograms':
+      case 'l':
+      case 'litre':
+      case 'litres':
+      case 'liter':
+      case 'liters':
+        return 1000;
+      default:
+        return null;
+    }
+  }
+
+  int? _measurementFactorMilli(String productUnit, String sellingUnit) {
+    final baseFactor = _canonicalMeasurementFactor(productUnit);
+    final sellingFactor = _canonicalMeasurementFactor(sellingUnit);
+    if (baseFactor == null ||
+        sellingFactor == null ||
+        _measurementDimension(productUnit) !=
+            _measurementDimension(sellingUnit)) {
+      return null;
+    }
+    return sellingFactor * 1000 ~/ baseFactor;
+  }
+
+  String _measurementLabel(String unit) {
+    switch (unit.trim().toLowerCase()) {
+      case 'g':
+      case 'gm':
+      case 'gram':
+      case 'grams':
+        return 'gm';
+      case 'kg':
+      case 'kilogram':
+      case 'kilograms':
+        return 'kg';
+      case 'ml':
+      case 'millilitre':
+      case 'millilitres':
+      case 'milliliter':
+      case 'milliliters':
+        return 'ml';
+      case 'l':
+      case 'litre':
+      case 'litres':
+      case 'liter':
+      case 'liters':
+        return 'litre';
+      default:
+        return displayProductUnit(unit);
+    }
+  }
+
+  String _formatMicros(BigInt micros) {
+    final whole = micros ~/ BigInt.from(1000000);
+    var fraction = (micros % BigInt.from(1000000)).toString().padLeft(6, '0');
+    while (fraction.length > 2 && fraction.endsWith('0')) {
+      fraction = fraction.substring(0, fraction.length - 1);
+    }
+    return '$whole.$fraction';
   }
 
   BigInt? _tryQuantityMilli(String value) {
@@ -236,6 +556,72 @@ class _BillingScreenState extends State<BillingScreen> {
   String _formatMoney(BigInt cents) =>
       '${cents ~/ BigInt.from(100)}.${(cents % BigInt.from(100)).toString().padLeft(2, '0')}';
 
+  String _displayUnitPrice(_CartLine line) {
+    final micros = _tryUnitPriceMicros(line.unitPrice);
+    return micros == null ? '₹${line.unitPrice}' : '₹${_formatMicros(micros)}';
+  }
+
+  int? _quantityIncrementMilli(
+    ProductItem product,
+    String sellingUnit, {
+    SellingUnitOption? option,
+    required int conversionFactorMilli,
+  }) {
+    final unitDimension = _measurementDimension(sellingUnit);
+    if (unitDimension == null) return 1000;
+    final configuredSellingIncrement = option?.quantityIncrement;
+    if (configuredSellingIncrement?.trim().isNotEmpty == true) {
+      final parsed = _tryQuantityMilli(configuredSellingIncrement!);
+      if (parsed == null ||
+          parsed <= BigInt.zero ||
+          parsed > BigInt.from(999999999999)) {
+        return null;
+      }
+      return parsed.toInt();
+    }
+    final configuredProductIncrement = product.quantityIncrement;
+    if (configuredProductIncrement?.trim().isNotEmpty == true) {
+      final incrementMilli = _tryQuantityMilli(configuredProductIncrement!);
+      if (incrementMilli == null || incrementMilli <= BigInt.zero) return null;
+      final selectedMilli =
+          incrementMilli *
+          BigInt.from(1000) ~/
+          BigInt.from(conversionFactorMilli);
+      return selectedMilli > BigInt.zero ? selectedMilli.toInt() : null;
+    }
+    final defaultIncrement = switch (sellingUnit.trim().toLowerCase()) {
+      'g' ||
+      'gm' ||
+      'gram' ||
+      'grams' ||
+      'ml' ||
+      'millilitre' ||
+      'millilitres' ||
+      'milliliter' ||
+      'milliliters' => 50000,
+      'kg' ||
+      'kilogram' ||
+      'kilograms' ||
+      'l' ||
+      'litre' ||
+      'litres' ||
+      'liter' ||
+      'liters' => 500,
+      _ => 1000,
+    };
+    final portionMilli = _tryQuantityMilli(product.sellingQuantity);
+    if (portionMilli == null || portionMilli <= BigInt.zero) {
+      return defaultIncrement;
+    }
+    final selectedPortionMilli =
+        portionMilli * BigInt.from(1000) ~/ BigInt.from(conversionFactorMilli);
+    if (selectedPortionMilli > BigInt.zero &&
+        selectedPortionMilli <= BigInt.from(defaultIncrement)) {
+      return selectedPortionMilli.toInt();
+    }
+    return defaultIncrement;
+  }
+
   BigInt get _discountCents =>
       _parseMoney(_discountController.text) < BigInt.zero
       ? BigInt.zero
@@ -245,25 +631,58 @@ class _BillingScreenState extends State<BillingScreen> {
       ? _subtotalCents - _discountCents
       : BigInt.zero;
 
-  BigInt get _gstCents {
-    if (_gstSettings?.gstEnabled != true) return BigInt.zero;
-    final rateHundredths = _parseMoney(_gstSettings!.gstRate);
-    if (rateHundredths == BigInt.zero) return BigInt.zero;
-    if (_gstSettings!.priceMode == 'inclusive') {
+  ({BigInt taxableCents, BigInt gstCents}) get _taxTotals {
+    final lines = _cart.values.toList(growable: false);
+    final subtotalCents = _subtotalCents;
+    final discountCents = _discountCents <= subtotalCents
+        ? _discountCents
+        : subtotalCents;
+    var remainingDiscountCents = discountCents;
+    var taxableCents = BigInt.zero;
+    var gstCents = BigInt.zero;
+
+    for (var index = 0; index < lines.length; index += 1) {
+      final line = lines[index];
+      final lineTotalCents = _lineTotalCents(line);
+      final discountShareCents = index == lines.length - 1
+          ? remainingDiscountCents
+          : subtotalCents == BigInt.zero
+          ? BigInt.zero
+          : discountCents * lineTotalCents ~/ subtotalCents;
+      remainingDiscountCents -= discountShareCents;
+      final amountCents = lineTotalCents - discountShareCents;
+      final rateHundredths = _tryPriceCents(
+        line.gstRate ?? line.product.gstRate,
+      );
+      if (rateHundredths == null) {
+        throw StateError('Product ${line.product.id} has an invalid GST rate.');
+      }
+      if (_gstSettings?.gstEnabled != true || rateHundredths == BigInt.zero) {
+        taxableCents += amountCents;
+        continue;
+      }
+
+      final inclusive = _gstSettings?.priceMode == 'inclusive';
       final denominator = BigInt.from(10000) + rateHundredths;
-      final taxable =
-          (_amountAfterDiscountCents * BigInt.from(10000) +
-              denominator ~/ BigInt.from(2)) ~/
-          denominator;
-      return _amountAfterDiscountCents - taxable;
+      final lineTaxableCents = inclusive
+          ? (amountCents * BigInt.from(10000) +
+                    denominator ~/ BigInt.from(2)) ~/
+                denominator
+          : amountCents;
+      final lineGstCents = inclusive
+          ? amountCents - lineTaxableCents
+          : (lineTaxableCents * rateHundredths + BigInt.from(5000)) ~/
+                BigInt.from(10000);
+      taxableCents += lineTaxableCents;
+      gstCents += lineGstCents;
     }
-    return (_amountAfterDiscountCents * rateHundredths + BigInt.from(5000)) ~/
-        BigInt.from(10000);
+
+    return (taxableCents: taxableCents, gstCents: gstCents);
   }
 
-  BigInt get _taxableCents => _gstSettings?.priceMode == 'inclusive'
-      ? _amountAfterDiscountCents - _gstCents
-      : _amountAfterDiscountCents;
+  BigInt get _gstCents => _taxTotals.gstCents;
+
+  BigInt get _taxableCents => _taxTotals.taxableCents;
 
   BigInt get _grandTotalCents => _gstSettings?.priceMode == 'inclusive'
       ? _amountAfterDiscountCents
@@ -294,6 +713,40 @@ class _BillingScreenState extends State<BillingScreen> {
     return '${milli ~/ 1000}.${(milli % 1000).toString().padLeft(3, '0')}';
   }
 
+  _CartLine _originalLineForEditing(
+    ProductItem product, {
+    String? hsnCode,
+    String? gstRate,
+  }) {
+    final quantityMilli = _tryQuantityMilli(product.sellingQuantity);
+    if (quantityMilli == null ||
+        quantityMilli <= BigInt.zero ||
+        quantityMilli > BigInt.from(999999999999)) {
+      throw const BillingFailure(
+        'This product has an invalid configured selling quantity.',
+      );
+    }
+    final quantity = quantityMilli.toInt();
+    return _CartLine(
+      product,
+      quantity,
+      product.sellingPrice,
+      sellingUnit: _originalUnitLabel(product),
+      packSize: product.sellingQuantity,
+      unitMeasurement:
+          '${formatSellingQuantity(product.sellingQuantity)} ${displayProductUnit(product.unit)}',
+      conversionFactorMilli: 1000,
+      priceBasisQuantityMilli: quantity,
+      priceBasisPrice: product.sellingPrice,
+      priceMode: _LinePriceMode.originalPortion,
+      quantityIncrementMilli: quantity,
+      usesOriginalUnitPricing: true,
+      usesLegacyOriginalMeasurementPricing: false,
+      hsnCode: hsnCode,
+      gstRate: gstRate,
+    );
+  }
+
   void _requestProductQuantity(ProductItem product) {
     final configuredQuantityMilli = _tryQuantityMilli(product.sellingQuantity);
     if (configuredQuantityMilli == null ||
@@ -306,12 +759,35 @@ class _BillingScreenState extends State<BillingScreen> {
       return;
     }
     final existing = _cart[product.id];
+    final baseQuantityMilli = configuredQuantityMilli.toInt();
+    final quantityIncrementMilli =
+        existing?.quantityIncrementMilli ?? baseQuantityMilli;
+    final sellingUnit = existing?.sellingUnit ?? _originalUnitLabel(product);
     setState(() {
       _cart[product.id] = _CartLine(
         product,
-        (existing?.quantityMilli ?? 0) + configuredQuantityMilli.toInt(),
+        existing == null
+            ? baseQuantityMilli
+            : existing.quantityMilli + quantityIncrementMilli,
         existing?.unitPrice ?? product.sellingPrice,
-        quantityUnit: existing?.quantityUnit,
+        sellingUnit: sellingUnit,
+        packSize: existing?.packSize ?? product.sellingQuantity,
+        unitMeasurement:
+            existing?.unitMeasurement ??
+            '${formatSellingQuantity(product.sellingQuantity)} ${displayProductUnit(product.unit)}',
+        conversionFactorMilli: existing?.conversionFactorMilli ?? 1000,
+        priceBasisQuantityMilli:
+            existing?.priceBasisQuantityMilli ?? baseQuantityMilli,
+        priceBasisPrice: existing?.priceBasisPrice ?? product.sellingPrice,
+        priceMode: existing?.priceMode ?? _LinePriceMode.originalPortion,
+        quantityIncrementMilli: quantityIncrementMilli,
+        usesOriginalUnitPricing: existing?.usesOriginalUnitPricing ?? true,
+        usesLegacyOriginalMeasurementPricing:
+            existing?.usesLegacyOriginalMeasurementPricing ?? false,
+        hsnCode: existing?.hsnCode,
+        gstRate: existing?.gstRate,
+        editingSavedLineTotalCents: existing?.editingSavedLineTotalCents,
+        editingSavedQuantityMilli: existing?.editingSavedQuantityMilli,
       );
       _pendingIdempotencyKey = null;
       _billingError = null;
@@ -319,16 +795,186 @@ class _BillingScreenState extends State<BillingScreen> {
   }
 
   void _changeCartQuantity(_CartLine line, int direction) {
-    final configured = _tryQuantityMilli(line.product.sellingQuantity);
-    if (configured == null || configured <= BigInt.zero) return;
-    final next = line.quantityMilli + (direction * configured.toInt());
+    final next = line.quantityMilli + (direction * line.quantityIncrementMilli);
     if (next <= 0) return;
+    if (next > 999999999999) {
+      setState(
+        () => _billingError =
+            'Quantity cannot exceed 999999999.999 for this product.',
+      );
+      return;
+    }
     setState(() {
       _cart[line.product.id] = line.withQuantity(next);
       _invalidQuantityIds.remove(line.product.id);
       _pendingIdempotencyKey = null;
       _billingError = null;
     });
+  }
+
+  _CartLine _buildSellingUnitLine(_CartLine line, String name) {
+    SellingUnitOption? option;
+    for (final configured in line.product.sellingUnits) {
+      if (configured.name.toLowerCase() == name.toLowerCase()) {
+        option = configured;
+        break;
+      }
+    }
+    final usesOriginalUnitPricing = name.toLowerCase() == 'original unit';
+    final measurementFactor = _measurementFactorMilli(line.product.unit, name);
+    final isMeasurementUnit = _measurementDimension(name) != null;
+    if (!usesOriginalUnitPricing &&
+        isMeasurementUnit &&
+        measurementFactor == null) {
+      throw const BillingFailure(
+        'The selected selling unit is no longer configured for this product.',
+      );
+    }
+    final originalQuantity = _tryQuantityMilli(line.product.sellingQuantity);
+    if (originalQuantity == null ||
+        originalQuantity <= BigInt.zero ||
+        originalQuantity > BigInt.from(999999999999)) {
+      throw const BillingFailure(
+        'This product has an invalid configured selling quantity.',
+      );
+    }
+    final baseQuantityMilli = originalQuantity.toInt();
+    late final String unitPrice;
+    late final String packSize;
+    late final String unitMeasurement;
+    late final int conversionFactorMilli;
+    late final int priceBasisQuantityMilli;
+    late final String priceBasisPrice;
+    late final _LinePriceMode priceMode;
+    late final int quantityIncrementMilli;
+    late final int initialQuantityMilli;
+
+    if (usesOriginalUnitPricing) {
+      unitPrice = line.product.sellingPrice;
+      packSize = line.product.sellingQuantity;
+      unitMeasurement =
+          '${formatSellingQuantity(packSize)} ${displayProductUnit(line.product.unit)}';
+      conversionFactorMilli = 1000;
+      priceBasisQuantityMilli = baseQuantityMilli;
+      priceBasisPrice = unitPrice;
+      priceMode = _LinePriceMode.originalPortion;
+      quantityIncrementMilli = baseQuantityMilli;
+      initialQuantityMilli = baseQuantityMilli;
+    } else if (_measurementDimension(name) != null) {
+      final factor = measurementFactor;
+      if (factor == null) {
+        throw const BillingFailure(
+          'This selling unit has no matching product measurement conversion.',
+        );
+      }
+      conversionFactorMilli = factor;
+      final configuredPrice = option?.price?.trim();
+      if (configuredPrice?.isNotEmpty == true) {
+        final cents = _tryPriceCents(configuredPrice!);
+        if (cents == null || cents <= BigInt.zero) {
+          throw const BillingFailure(
+            'This selling unit has no valid configured price.',
+          );
+        }
+        unitPrice = _formatMoney(cents);
+        priceBasisPrice = unitPrice;
+        priceBasisQuantityMilli = factor;
+        priceMode = _LinePriceMode.configuredUnit;
+      } else {
+        unitPrice = line.product.sellingPrice;
+        priceBasisPrice = unitPrice;
+        priceBasisQuantityMilli = baseQuantityMilli;
+        priceMode = _LinePriceMode.measurementPortion;
+      }
+      packSize = _formatQuantity(factor);
+      unitMeasurement = '1 ${_measurementLabel(name)}';
+      final increment = _quantityIncrementMilli(
+        line.product,
+        name,
+        option: option,
+        conversionFactorMilli: factor,
+      );
+      if (increment == null || increment <= 0) {
+        throw const BillingFailure(
+          'This product has an invalid configured quantity increment.',
+        );
+      }
+      quantityIncrementMilli = increment;
+      final selectedPortionMilli =
+          originalQuantity * BigInt.from(1000) ~/ BigInt.from(factor);
+      if (selectedPortionMilli <= BigInt.zero ||
+          selectedPortionMilli > BigInt.from(999999999999)) {
+        throw const BillingFailure(
+          'This product has an invalid converted selling quantity.',
+        );
+      }
+      initialQuantityMilli = selectedPortionMilli.toInt();
+    } else {
+      final configuredPackSize =
+          option?.packSize ?? line.product.sellingQuantity;
+      final packSizeMilli = _tryQuantityMilli(configuredPackSize);
+      if (packSizeMilli == null ||
+          packSizeMilli <= BigInt.zero ||
+          packSizeMilli > BigInt.from(999999999999)) {
+        throw const BillingFailure(
+          'This selling unit has no valid configured pack-size conversion.',
+        );
+      }
+      conversionFactorMilli = packSizeMilli.toInt();
+      packSize = configuredPackSize;
+      unitMeasurement =
+          '${formatSellingQuantity(packSize)} ${displayProductUnit(line.product.unit)}';
+      final configuredPrice = option?.price?.trim();
+      if (configuredPrice?.isNotEmpty == true) {
+        final cents = _tryPriceCents(configuredPrice!);
+        if (cents == null || cents <= BigInt.zero) {
+          throw const BillingFailure(
+            'This selling unit has no valid configured price.',
+          );
+        }
+        unitPrice = _formatMoney(cents);
+        priceBasisPrice = unitPrice;
+        priceBasisQuantityMilli = conversionFactorMilli;
+        priceMode = _LinePriceMode.configuredUnit;
+      } else {
+        unitPrice = line.product.sellingPrice;
+        priceBasisPrice = line.product.sellingPrice;
+        priceBasisQuantityMilli = baseQuantityMilli;
+        priceMode = _LinePriceMode.derivedPack;
+      }
+      final increment = _quantityIncrementMilli(
+        line.product,
+        name,
+        option: option,
+        conversionFactorMilli: conversionFactorMilli,
+      );
+      if (increment == null || increment <= 0) {
+        throw const BillingFailure(
+          'This product has an invalid configured quantity increment.',
+        );
+      }
+      quantityIncrementMilli = increment;
+      initialQuantityMilli = 1000;
+    }
+    return _CartLine(
+      line.product,
+      initialQuantityMilli,
+      unitPrice,
+      sellingUnit: usesOriginalUnitPricing
+          ? _originalUnitLabel(line.product)
+          : option?.name ?? name,
+      packSize: packSize,
+      unitMeasurement: unitMeasurement,
+      conversionFactorMilli: conversionFactorMilli,
+      priceBasisQuantityMilli: priceBasisQuantityMilli,
+      priceBasisPrice: priceBasisPrice,
+      priceMode: priceMode,
+      quantityIncrementMilli: quantityIncrementMilli,
+      usesOriginalUnitPricing: usesOriginalUnitPricing,
+      usesLegacyOriginalMeasurementPricing: false,
+      hsnCode: line.hsnCode,
+      gstRate: line.gstRate,
+    );
   }
 
   void _removeProduct(String productId) {
@@ -350,12 +996,12 @@ class _BillingScreenState extends State<BillingScreen> {
     }
     if (_cart.values.any(
       (line) =>
-          _tryPriceCents(line.unitPrice) == null ||
-          _tryPriceCents(line.unitPrice)! <= BigInt.zero,
+          _tryUnitPriceMicros(line.unitPrice) == null ||
+          _tryUnitPriceMicros(line.unitPrice)! <= BigInt.zero,
     )) {
       setState(
         () => _billingError =
-            'Enter a positive product amount with up to 2 decimal places.',
+            'Enter a positive product amount with up to 6 decimal places.',
       );
       return;
     }
@@ -403,30 +1049,93 @@ class _BillingScreenState extends State<BillingScreen> {
       return;
     }
 
+    final editingInvoice = widget.editingInvoice;
+    if (editingInvoice != null) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Save invoice changes?'),
+          content: Text(
+            'Update ${editingInvoice.invoiceNumber} with the recalculated '
+            'items, discount, tax, and payment? Its original version will '
+            'remain in audit history.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Continue editing'),
+            ),
+            FilledButton(
+              key: const Key('confirmUpdateInvoiceButton'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Save changes'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
     final idempotencyKey = _pendingIdempotencyKey ?? _uuid.v4();
+    final items = _cart.values
+        .map(
+          (line) => InvoiceCartItem(
+            productId: line.product.id,
+            quantity: _formatQuantity(line.quantityMilli),
+            unitPrice: editingInvoice?.invoiceType == 'bulk'
+                ? line.unitPrice.trim()
+                : line.product.sellingPrice,
+            sellingUnit: line.usesLegacyOriginalMeasurementPricing
+                ? line.product.unit
+                : line.usesOriginalUnitPricing
+                ? 'Original Unit'
+                : line.sellingUnit,
+            hsnCode: editingInvoice?.invoiceType == 'bulk'
+                ? line.hsnCode
+                : null,
+            gstRate: editingInvoice?.invoiceType == 'bulk'
+                ? line.gstRate
+                : null,
+          ),
+        )
+        .toList(growable: false);
     setState(() {
       _isSaving = true;
       _billingError = null;
       _pendingIdempotencyKey = idempotencyKey;
     });
     try {
-      final invoice = await widget.billingGateway.createInvoice(
-        idempotencyKey: idempotencyKey,
-        items: _cart.values
-            .map(
-              (line) => InvoiceCartItem(
-                productId: line.product.id,
-                quantity: _formatQuantity(line.quantityMilli),
-                unitPrice: line.unitPrice.trim(),
-              ),
+      final invoice = editingInvoice == null
+          ? await widget.billingGateway.createInvoice(
+              idempotencyKey: idempotencyKey,
+              items: items,
+              saleStateCode: _gstSettings!.stateCode,
+              discountAmount: _formatMoney(discount),
+              gstAmount: '0.00',
+              payments: payments,
             )
-            .toList(growable: false),
-        saleStateCode: _gstSettings!.stateCode,
-        discountAmount: _formatMoney(discount),
-        gstAmount: '0.00',
-        payments: payments,
-      );
+          : await widget.billingGateway.updateInvoice(
+              id: editingInvoice.id,
+              idempotencyKey: idempotencyKey,
+              items: items,
+              saleStateCode: editingInvoice.saleStateCode,
+              discountAmount: _formatMoney(discount),
+              payments: payments,
+              invoiceType: editingInvoice.invoiceType,
+              customerName: editingInvoice.customerName,
+              customerAddress: editingInvoice.customerAddress,
+              customerGstin: editingInvoice.customerGstin,
+              placeOfSupply: editingInvoice.placeOfSupply,
+            );
       if (!mounted) return;
+
+      if (editingInvoice != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Invoice ${invoice.invoiceNumber} updated.')),
+        );
+        Navigator.of(context).pop(true);
+        return;
+      }
 
       setState(() {
         _cart.clear();
@@ -574,25 +1283,30 @@ class _BillingScreenState extends State<BillingScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Billing & Cart'),
+        title: Text(
+          widget.editingInvoice == null
+              ? 'Billing & Cart'
+              : 'Edit ${widget.editingInvoice!.invoiceNumber}',
+        ),
         actions: [
-          TextButton.icon(
-            key: const Key('bulkOrderButton'),
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => BulkOrderScreen(
-                    productGateway: widget.productGateway,
-                    billingGateway: widget.billingGateway,
-                    receiptPrinterGateway: widget.receiptPrinterGateway,
+          if (widget.editingInvoice == null)
+            TextButton.icon(
+              key: const Key('bulkOrderButton'),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BulkOrderScreen(
+                      productGateway: widget.productGateway,
+                      billingGateway: widget.billingGateway,
+                      receiptPrinterGateway: widget.receiptPrinterGateway,
+                    ),
                   ),
-                ),
-              );
-            },
-            icon: const Icon(Icons.receipt_long_rounded),
-            label: const Text('Bulk Order'),
-          ),
-          if (_cart.isNotEmpty)
+                );
+              },
+              icon: const Icon(Icons.receipt_long_rounded),
+              label: const Text('Bulk Order'),
+            ),
+          if (_cart.isNotEmpty && widget.editingInvoice == null)
             TextButton.icon(
               key: const Key('clearCartButton'),
               onPressed: _isSaving || _isClearing
@@ -739,8 +1453,18 @@ class _BillingScreenState extends State<BillingScreen> {
               )
             else
               Expanded(
-                child: ListView(
-                  children: _cart.values.map(_cartItem).toList(growable: false),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: 665,
+                    child: ListView(
+                      padding: EdgeInsets.zero,
+                      children: [
+                        _cartTableHeader(),
+                        ..._cart.values.map(_cartItem),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             if (_billingError != null) ...[
@@ -839,7 +1563,15 @@ class _BillingScreenState extends State<BillingScreen> {
                       ),
                     )
                   : const Icon(Icons.receipt_long_outlined),
-              label: Text(_isSaving ? 'Saving invoice…' : 'Save invoice'),
+              label: Text(
+                _isSaving
+                    ? (widget.editingInvoice == null
+                          ? 'Saving invoice…'
+                          : 'Saving changes…')
+                    : (widget.editingInvoice == null
+                          ? 'Save invoice'
+                          : 'Save invoice changes'),
+              ),
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
               ),
@@ -850,123 +1582,208 @@ class _BillingScreenState extends State<BillingScreen> {
     );
   }
 
+  Widget _cartTableHeader() => SizedBox(
+    width: 665,
+    child: Table(
+      columnWidths: const {
+        0: FixedColumnWidth(230),
+        1: FixedColumnWidth(60),
+        2: FixedColumnWidth(130),
+        3: FixedColumnWidth(105),
+        4: FixedColumnWidth(130),
+      },
+      children: [
+        TableRow(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          ),
+          children: const [
+            Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Item',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Unit',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Qty',
+                textAlign: TextAlign.right,
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Price',
+                textAlign: TextAlign.right,
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                'Total',
+                textAlign: TextAlign.right,
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   Widget _cartItem(_CartLine line) {
     final product = line.product;
     final lineTotal = _formatMoney(_lineTotalCents(line));
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: Column(
+    return SizedBox(
+      width: 665,
+      child: Table(
+        columnWidths: const {
+          0: FixedColumnWidth(230),
+          1: FixedColumnWidth(60),
+          2: FixedColumnWidth(130),
+          3: FixedColumnWidth(105),
+          4: FixedColumnWidth(130),
+        },
+        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
         children: [
-          Row(
+          TableRow(
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: Color(0x22000000))),
+            ),
             children: [
-              Expanded(
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        product.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    IconButton(
+                      key: Key('remove-${product.id}'),
+                      tooltip: 'Remove ${product.name}',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _isSaving
+                          ? null
+                          : () => _removeProduct(product.id),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+              Center(
                 child: Text(
-                  product.name,
+                  line.unitMeasurement,
+                  key: Key('unitMeasurement-${product.id}'),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    key: Key('decreaseQuantity-${product.id}'),
+                    tooltip: 'Decrease quantity',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 26,
+                      height: 28,
+                    ),
+                    onPressed: _isSaving
+                        ? null
+                        : () => _changeCartQuantity(line, -1),
+                    icon: const Icon(Icons.remove_circle_outline, size: 18),
+                  ),
+                  SizedBox(
+                    width: 42,
+                    child: TextFormField(
+                      key: Key(
+                        'quantityInput-${product.id}-${line.selectedUnit}',
+                      ),
+                      controller: TextEditingController(
+                        text: _displayQuantity(line),
+                      ),
+                      enabled: !_isSaving,
+                      textAlign: TextAlign.center,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 3,
+                          vertical: 8,
+                        ),
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (value) {
+                        final parsed = _parseQuantityInput(value);
+                        setState(() {
+                          if (parsed == null ||
+                              parsed <= BigInt.zero ||
+                              parsed > BigInt.from(999999999999)) {
+                            _invalidQuantityIds.add(product.id);
+                            _billingError = 'Enter a valid quantity using the selected selling unit.';
+                          } else {
+                            _invalidQuantityIds.remove(product.id);
+                            _cart[product.id] = line.withQuantity(
+                              parsed.toInt(),
+                            );
+                            _billingError = null;
+                          }
+                          _pendingIdempotencyKey = null;
+                        });
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    key: Key('increaseQuantity-${product.id}'),
+                    tooltip: 'Increase quantity',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 26,
+                      height: 28,
+                    ),
+                    onPressed: _isSaving
+                        ? null
+                        : () => _changeCartQuantity(line, 1),
+                    icon: const Icon(Icons.add_circle_outline, size: 18),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  _displayUnitPrice(line),
+                  key: Key('amount-${product.id}'),
+                  textAlign: TextAlign.right,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(
+                  '₹$lineTotal',
+                  key: Key('lineTotal-${product.id}'),
+                  textAlign: TextAlign.right,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-              ),
-              SizedBox(
-                width: 130,
-                child: TextFormField(
-                  key: Key('amount-${product.id}'),
-                  initialValue: line.unitPrice,
-                  enabled: !_isSaving,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: 'Price',
-                    prefixText: '₹',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (value) {
-                    setState(() {
-                      _cart[product.id] = _CartLine(
-                        product,
-                        line.quantityMilli,
-                        value,
-                        quantityUnit: line.quantityUnit,
-                      );
-                      _pendingIdempotencyKey = null;
-                      _billingError = null;
-                    });
-                  },
-                ),
-              ),
-              IconButton(
-                key: Key('remove-${product.id}'),
-                tooltip: 'Remove ${product.name}',
-                onPressed: _isSaving ? null : () => _removeProduct(product.id),
-                icon: const Icon(Icons.close_rounded),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              const Text('Quantity'),
-              const SizedBox(width: 8),
-              IconButton(
-                key: Key('decreaseQuantity-${product.id}'),
-                tooltip: 'Decrease quantity',
-                onPressed: _isSaving
-                    ? null
-                    : () => _changeCartQuantity(line, -1),
-                icon: const Icon(Icons.remove_circle_outline),
-              ),
-              SizedBox(
-                width: 92,
-                child: TextFormField(
-                  key: Key('quantityInput-${product.id}-${line.selectedUnit}'),
-                  controller: TextEditingController(
-                    text: _displayQuantity(line),
-                  ),
-                  enabled: !_isSaving,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: 'Quantity',
-                    suffixText: displayProductUnit(line.selectedUnit),
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                  ),
-                  onChanged: (value) {
-                    final parsed = _parseQuantityInput(
-                      value,
-                      product.unit,
-                      line.selectedUnit,
-                    );
-                    setState(() {
-                      if (parsed == null ||
-                          parsed <= BigInt.zero ||
-                          parsed > BigInt.from(999999999999)) {
-                        _invalidQuantityIds.add(product.id);
-                        _billingError =
-                            'Enter a valid quantity using the selected unit.';
-                      } else {
-                        _invalidQuantityIds.remove(product.id);
-                        _cart[product.id] = line.withQuantity(parsed.toInt());
-                        _billingError = null;
-                      }
-                      _pendingIdempotencyKey = null;
-                    });
-                  },
-                ),
-              ),
-              IconButton(
-                key: Key('increaseQuantity-${product.id}'),
-                tooltip: 'Increase quantity',
-                onPressed: _isSaving
-                    ? null
-                    : () => _changeCartQuantity(line, 1),
-                icon: const Icon(Icons.add_circle_outline),
-              ),
-              const Spacer(),
-              Text(
-                '₹$lineTotal',
-                key: Key('lineTotal-${product.id}'),
-                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ],
           ),

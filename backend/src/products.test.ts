@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { before, describe, it } from 'node:test';
-import { equal, ok, throws } from 'node:assert/strict';
+import { deepStrictEqual, equal, ok, throws } from 'node:assert/strict';
 import { createApp } from './app';
 import { PublicUser, StoredUser, UserRole } from './types';
 import { Product, ProductInput, ProductRepository } from './product-types';
@@ -82,6 +82,8 @@ class FakeProductRepository implements ProductRepository {
     const now = new Date().toISOString();
     const product: Product & { isActive: boolean } = {
       ...input,
+      quantityIncrement: input.quantityIncrement ?? null,
+      sellingUnits: input.sellingUnits ?? [],
       id,
       isActive: true,
       createdAt: now,
@@ -109,6 +111,11 @@ class FakeProductRepository implements ProductRepository {
     const updated = {
       ...existing,
       ...input,
+      quantityIncrement:
+        input.quantityIncrement === undefined
+          ? existing.quantityIncrement
+          : input.quantityIncrement,
+      sellingUnits: input.sellingUnits ?? existing.sellingUnits,
       updatedAt: new Date().toISOString(),
     };
     this.products.set(id, updated);
@@ -290,6 +297,46 @@ describe('product API', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ ...validProduct, sku: 'rice-002' })
       .expect(409);
+  });
+
+  it('returns each saved product selling unit through create, edit, and search', async () => {
+    const sellingUnits = [
+      { name: 'Packet', packSize: '6.000', price: '10.00' },
+      { name: 'Piece', packSize: '1.000', price: '2.00' },
+      { name: 'Bottle', packSize: '500.000', price: '40.00' },
+      { name: 'g', packSize: '1.000' },
+    ];
+    const created = await request(app)
+      .post('/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        ...validProduct,
+        sku: 'RICE-SELLING-UNITS-1',
+        sellingUnits,
+      })
+      .expect(201);
+    deepStrictEqual(created.body.product.sellingUnits, sellingUnits);
+
+    const editedSellingUnits = [
+      ...sellingUnits,
+      { name: 'Bag', packSize: '5.000', price: '45.00' },
+    ];
+    const edited = await request(app)
+      .put(`/products/${created.body.product.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        ...validProduct,
+        sku: 'RICE-SELLING-UNITS-1',
+        sellingUnits: editedSellingUnits,
+      })
+      .expect(200);
+    deepStrictEqual(edited.body.product.sellingUnits, editedSellingUnits);
+
+    const searched = await request(app)
+      .get('/products?search=RICE-SELLING-UNITS-1')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    deepStrictEqual(searched.body.products[0].sellingUnits, editedSellingUnits);
   });
 
   it('validates and stores an optional MRP', async () => {
@@ -480,6 +527,64 @@ describe('product API', () => {
         validateProductInput({ ...validProduct, sellingQuantity }),
       );
     }
+  });
+
+  it('accepts optional alternate selling-unit pack sizes and prices', () => {
+    const configured = validateProductInput({
+      ...validProduct,
+      quantityIncrement: '0.5',
+      sellingUnits: [
+        {
+          name: 'Packet',
+          packSize: '6',
+          price: '10',
+          quantityIncrement: '2',
+        },
+        { name: 'Piece', packSize: '1.000', price: '2.00' },
+        { name: 'g', packSize: '1.000' },
+      ],
+    });
+    equal(configured.quantityIncrement, '0.500');
+    deepStrictEqual(configured.sellingUnits, [
+      {
+        name: 'Packet',
+        packSize: '6.000',
+        price: '10.00',
+        quantityIncrement: '2.000',
+      },
+      { name: 'Piece', packSize: '1.000', price: '2.00' },
+      { name: 'g', packSize: '1.000' },
+    ]);
+    equal(validateProductInput(validProduct).sellingUnits, undefined);
+    equal(validateProductInput(validProduct).quantityIncrement, undefined);
+    for (const sellingUnits of [
+      [{ name: 'Packet', packSize: '0', price: '10' }],
+      [{ name: 'Packet', packSize: '1', price: '0' }],
+      [
+        { name: 'Packet', packSize: '1', price: '10' },
+        { name: 'packet', packSize: '2', price: '20' },
+      ],
+    ]) {
+      throws(() => validateProductInput({ ...validProduct, sellingUnits }));
+    }
+    for (const quantityIncrement of ['0', '-1', '0.0001', 'abc']) {
+      throws(() =>
+        validateProductInput({ ...validProduct, quantityIncrement }),
+      );
+    }
+    throws(() =>
+      validateProductInput({
+        ...validProduct,
+        sellingUnits: [
+          {
+            name: 'Packet',
+            packSize: '6',
+            price: '10',
+            quantityIncrement: '0',
+          },
+        ],
+      }),
+    );
   });
 
   it('rejects invalid fields and invalid product identifiers', async () => {

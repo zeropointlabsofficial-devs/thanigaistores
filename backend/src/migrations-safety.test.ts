@@ -80,3 +80,32 @@ it('adds HSN and bulk invoice snapshots without changing existing records', asyn
   match(migration, /ADD COLUMN IF NOT EXISTS invoice_type/i);
   match(migration, /CHECK \(invoice_type IN \('retail', 'bulk'\)\)/i);
 });
+
+it('adds optional product quantity increments without changing existing records', async () => {
+  const migration = await readFile(
+    path.resolve(__dirname, '../migrations/025_product_quantity_increments.sql'),
+    'utf8',
+  );
+  match(migration, /ADD COLUMN IF NOT EXISTS quantity_increment NUMERIC\(12,\s*3\)/i);
+  match(migration, /quantity_increment IS NULL OR quantity_increment > 0/i);
+});
+
+it('adds immutable selling-unit and price-basis invoice snapshots', async () => {
+  const migration = await readFile(
+    path.resolve(
+      __dirname,
+      '../migrations/026_invoice_selling_unit_snapshots.sql',
+    ),
+    'utf8',
+  );
+  for (const column of [
+    'unit_measurement_snapshot',
+    'conversion_factor_snapshot',
+    'price_basis_quantity_snapshot',
+    'price_basis_unit_snapshot',
+    'price_basis_type_snapshot',
+    'price_basis_price_snapshot',
+  ]) {
+    match(migration, new RegExp(`ADD COLUMN IF NOT EXISTS ${column}`, 'i'));
+  }
+});

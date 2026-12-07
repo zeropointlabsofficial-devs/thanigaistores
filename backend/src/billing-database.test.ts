@@ -21,7 +21,10 @@ const schema = `billing_test_${randomUUID().replace(/-/g, '')}`;
 let testPool: Pool | undefined;
 let repository: PostgresBillingRepository | undefined;
 let productId = '';
+let editProductId = '';
 let configuredProductId = '';
+let sellingUnitProductId = '';
+let derivedSellingUnitProductId = '';
 let optionalCodeProductId = '';
 let fifoProductId = '';
 let testSchemaCreated = false;
@@ -75,6 +78,10 @@ before(async () => {
     '020_add_bag_product_unit.sql',
     '021_add_product_units.sql',
     '022_hsn_bulk_invoice_support.sql',
+    '023_invoice_edit_stock_history.sql',
+    '024_configured_selling_units.sql',
+    '025_product_quantity_increments.sql',
+    '026_invoice_selling_unit_snapshots.sql',
   ]) {
     const sql = await readFile(
       path.resolve(__dirname, '../migrations', migration),
@@ -102,6 +109,35 @@ before(async () => {
      RETURNING id`,
   );
   configuredProductId = configuredProduct.rows[0].id;
+  const derivedSellingUnitProduct = await testPool.query<{ id: string }>(
+    `INSERT INTO products (
+       name, sku, category, unit, purchase_price, selling_price,
+       selling_quantity, selling_units, stock_quantity,
+       low_stock_threshold, gst_rate
+     ) VALUES (
+       'TEST ONLY - Derived selling-unit price', 'BILLING-TEST-DERIVED-UNIT',
+       'Test', 'g', 1.00, 50.00, 100.000,
+       '[{"name":"gm","packSize":"1.000"},
+         {"name":"kg","packSize":"1000.000"}]'::jsonb,
+       5000.000, 0.000, 0
+     )
+     RETURNING id`,
+  );
+  derivedSellingUnitProductId = derivedSellingUnitProduct.rows[0].id;
+  const sellingUnitProduct = await testPool.query<{ id: string }>(
+    `INSERT INTO products (
+       name, sku, category, unit, purchase_price, selling_price,
+       selling_quantity, selling_units, stock_quantity, low_stock_threshold, gst_rate
+     ) VALUES (
+       'TEST ONLY - Selling unit product', 'BILLING-TEST-SELLING-UNIT', 'Test',
+       'g', 1.00, 10.00, 6.000,
+       '[{"name":"Packet","packSize":"6.000","price":"10.00"},
+         {"name":"Piece","packSize":"1.000","price":"2.00"}]'::jsonb,
+       1000.000, 0.000, 0
+     )
+     RETURNING id`,
+  );
+  sellingUnitProductId = sellingUnitProduct.rows[0].id;
   await testPool.query(
     `INSERT INTO products (
        name, sku, category, unit, purchase_price, selling_price,
@@ -126,6 +162,15 @@ before(async () => {
      RETURNING id`,
   );
   fifoProductId = fifoProduct.rows[0].id;
+  const editProduct = await testPool.query<{ id: string }>(
+    `INSERT INTO products (
+       name, sku, category, unit, purchase_price, selling_price,
+       stock_quantity, low_stock_threshold, gst_rate
+     ) VALUES ('TEST ONLY - Invoice Edit Stock', 'BILLING-TEST-EDIT', 'Test',
+               'piece', 1.00, 2.50, 10.000, 0.000, 0)
+     RETURNING id`,
+  );
+  editProductId = editProduct.rows[0].id;
   await testPool.query(
     `INSERT INTO stock_batches (
        product_id, batch_type, received_quantity, remaining_quantity,
@@ -153,10 +198,11 @@ function invoiceRequest(
   idempotencyKey: string,
   quantity: string,
   method: 'cash' | 'upi' | 'card' = 'cash',
+  targetProductId = productId,
 ): CreateInvoiceRequest {
   return {
     idempotencyKey,
-    items: [{ productId, quantity }],
+    items: [{ productId: targetProductId, quantity }],
     saleStateCode: '00',
     discountAmount: '0.00',
     gstAmount: '0.00',
@@ -168,6 +214,225 @@ function invoiceRequest(
     ],
   };
 }
+
+it(
+  'uses configured selling-unit price and pack size while deducting base-unit stock',
+  { skip: !isConfigured },
+  async () => {
+    ok(repository);
+    const createConfiguredInvoice = async (
+      sellingUnit: string,
+      quantity: string,
+      price: string,
+    ) =>
+      repository!.createInvoice('1', {
+        idempotencyKey: randomUUID(),
+        items: [
+          {
+            productId: sellingUnitProductId,
+            quantity,
+            sellingUnit,
+            unitPrice: '0.01',
+          },
+        ],
+        saleStateCode: '00',
+        discountAmount: '0.00',
+        gstAmount: '0.00',
+        payments: [
+          {
+            method: 'cash',
+            amount: centsToMoney(lineTotalCents(price, quantity)),
+          },
+        ],
+      });
+
+    const packetOne = await createConfiguredInvoice('Packet', '1', '10.00');
+    equal(packetOne.invoice.items[0].sellingUnit, 'Packet');
+    equal(packetOne.invoice.items[0].packSize, '6.000');
+    equal(packetOne.invoice.items[0].unit, 'g');
+    equal(packetOne.invoice.items[0].quantity, '1.000');
+    equal(packetOne.invoice.items[0].unitPrice, '10.00');
+    equal(packetOne.invoice.items[0].lineTotal, '10.00');
+    equal(packetOne.invoice.items[0].unitMeasurement, '6 gm');
+    equal(packetOne.invoice.items[0].conversionFactor, '6.000');
+    equal(packetOne.invoice.items[0].priceBasisQuantity, '6.000');
+    equal(packetOne.invoice.items[0].priceBasisPrice, '10.00');
+    equal(packetOne.invoice.items[0].priceBasisType, 'configured_unit');
+
+    const packetTwo = await createConfiguredInvoice('Packet', '2', '10.00');
+    equal(packetTwo.invoice.items[0].lineTotal, '20.00');
+    const pieceThree = await createConfiguredInvoice('Piece', '3', '2.00');
+    equal(pieceThree.invoice.items[0].packSize, '1.000');
+    equal(pieceThree.invoice.items[0].unitPrice, '2.00');
+    equal(pieceThree.invoice.items[0].lineTotal, '6.00');
+
+    const original = await createConfiguredInvoice('Original Unit', '2', '10.00');
+    equal(original.invoice.items[0].sellingUnit, 'Original Unit');
+    equal(original.invoice.items[0].packSize, '6.000');
+    equal(original.invoice.items[0].lineTotal, '20.00');
+    const originalOne = await createConfiguredInvoice(
+      'Original Unit',
+      '1',
+      '10.00',
+    );
+    equal(originalOne.invoice.items[0].unitPrice, '10.00');
+    equal(originalOne.invoice.items[0].lineTotal, '10.00');
+
+    const baseUnit = await repository!.createInvoice('1', {
+      idempotencyKey: randomUUID(),
+      items: [
+        {
+          productId: sellingUnitProductId,
+          quantity: '6',
+          sellingUnit: 'g',
+          unitPrice: '0.01',
+        },
+      ],
+      saleStateCode: '00',
+      discountAmount: '0.00',
+      gstAmount: '0.00',
+      payments: [{ method: 'cash', amount: '10.00' }],
+    });
+    equal(baseUnit.invoice.items[0].sellingUnit, 'g');
+    equal(baseUnit.invoice.items[0].packSize, '1.000');
+    equal(baseUnit.invoice.items[0].unitPrice, '10.00');
+    equal(baseUnit.invoice.items[0].quantity, '6.000');
+    equal(baseUnit.invoice.items[0].lineTotal, '10.00');
+    equal(baseUnit.invoice.items[0].unitMeasurement, '1 gm');
+    equal(baseUnit.invoice.items[0].priceBasisQuantity, '6.000');
+
+    await rejects(
+      createConfiguredInvoice('Bag', '1', '8.00'),
+      /no longer has the selected selling unit configured/,
+    );
+
+    const stock = await testPool!.query<{ stock_quantity: string }>(
+      'SELECT stock_quantity FROM products WHERE id = $1',
+      [sellingUnitProductId],
+    );
+    equal(stock.rows[0].stock_quantity, '955.000');
+  },
+);
+
+it(
+  'derives prices for configured units from the product base price and pack measurement',
+  { skip: !isConfigured },
+  async () => {
+    ok(repository);
+    const createInvoice = (
+      sellingUnit: string,
+      quantity: string,
+      amount: string,
+    ) =>
+      repository!.createInvoice('1', {
+        idempotencyKey: randomUUID(),
+        items: [
+          {
+            productId: derivedSellingUnitProductId,
+            quantity,
+            sellingUnit,
+          },
+        ],
+        saleStateCode: '00',
+        discountAmount: '0.00',
+        gstAmount: '0.00',
+        payments: [{ method: 'cash', amount }],
+      });
+
+    const fiveHundredGrams = await createInvoice('gm', '500', '250.00');
+    equal(fiveHundredGrams.invoice.items[0].unitPrice, '50.00');
+    equal(fiveHundredGrams.invoice.items[0].lineTotal, '250.00');
+    const oneKilogram = await createInvoice('kg', '1', '500.00');
+    equal(oneKilogram.invoice.items[0].unitPrice, '50.00');
+    equal(oneKilogram.invoice.items[0].lineTotal, '500.00');
+    equal(oneKilogram.invoice.items[0].unitMeasurement, '1 kg');
+    equal(oneKilogram.invoice.items[0].conversionFactor, '1000.000');
+    await testPool!.query(
+      `UPDATE products
+       SET selling_price = 999.00, selling_quantity = 1.000,
+           selling_units = '[]'::jsonb
+       WHERE id = $1`,
+      [derivedSellingUnitProductId],
+    );
+    const unchangedInvoice = await repository!.findInvoiceById(
+      oneKilogram.invoice.id,
+    );
+    ok(unchangedInvoice);
+    equal(unchangedInvoice.items[0].unitPrice, '50.00');
+    equal(unchangedInvoice.items[0].lineTotal, '500.00');
+    equal(unchangedInvoice.items[0].unitMeasurement, '1 kg');
+    equal(unchangedInvoice.items[0].priceBasisQuantity, '100.000');
+  },
+);
+
+it(
+  'reconciles stock and payments across repeated edits without changing invoice history identity',
+  { skip: !isConfigured },
+  async () => {
+    ok(repository);
+    const stockBefore = await testPool!.query<{ stock_quantity: string }>(
+      'SELECT stock_quantity FROM products WHERE id = $1',
+      [editProductId],
+    );
+    const first = await repository.createInvoice(
+      '1',
+      invoiceRequest(randomUUID(), '1', 'cash', editProductId),
+    );
+    const firstUpdate = await repository.updateInvoice(
+      first.invoice.id,
+      '1',
+      invoiceRequest(randomUUID(), '2', 'upi', editProductId),
+    );
+    ok(firstUpdate);
+    equal(firstUpdate.invoiceNumber, first.invoice.invoiceNumber);
+    equal(firstUpdate.payments[0]?.method, 'upi');
+    equal(firstUpdate.grandTotal, '5.00');
+    const secondUpdate = await repository.updateInvoice(
+      first.invoice.id,
+      '1',
+      invoiceRequest(randomUUID(), '1.5', 'card', editProductId),
+    );
+    ok(secondUpdate);
+    equal(secondUpdate.invoiceNumber, first.invoice.invoiceNumber);
+    equal(secondUpdate.grandTotal, '3.75');
+    equal(secondUpdate.payments[0]?.method, 'card');
+
+    const stockAfter = await testPool!.query<{ stock_quantity: string }>(
+      'SELECT stock_quantity FROM products WHERE id = $1',
+      [editProductId],
+    );
+    equal(
+      Number(stockAfter.rows[0].stock_quantity),
+      Number(stockBefore.rows[0].stock_quantity) - 1.5,
+    );
+    const activeSales = await testPool!.query<{
+      quantity: string;
+      count: string;
+    }>(
+      `SELECT SUM(change_quantity)::text AS quantity, COUNT(*)::text AS count
+       FROM inventory_movements
+       WHERE invoice_id = $1 AND reason = 'sale' AND reversed_at IS NULL`,
+      [first.invoice.id],
+    );
+    equal(activeSales.rows[0].quantity, '-1.500');
+    equal(activeSales.rows[0].count, '1');
+    const history = await testPool!.query<{
+      action: string;
+      before_number: string;
+      after_total: string;
+    }>(
+      `SELECT action, details->'before'->>'invoiceNumber' AS before_number,
+              details->'after'->>'grandTotal' AS after_total
+       FROM audit_logs
+       WHERE entity_id = $1 AND action = 'invoice.updated'
+       ORDER BY id`,
+      [first.invoice.id],
+    );
+    equal(history.rowCount, 2);
+    equal(history.rows[0]?.before_number, first.invoice.invoiceNumber);
+    equal(history.rows[1]?.after_total, '3.75');
+  },
+);
 
 it(
   'uses transactions, preserves snapshots, deducts stock, and numbers concurrent invoices sequentially',

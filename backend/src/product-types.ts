@@ -17,6 +17,13 @@ export const productUnits = [
 
 export type ProductUnit = (typeof productUnits)[number];
 
+export interface SellingUnitConfig {
+  name: string;
+  packSize: string;
+  price?: string;
+  quantityIncrement?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -27,6 +34,8 @@ export interface Product {
   sellingPrice: string;
   mrp?: string | null;
   sellingQuantity: string;
+  quantityIncrement: string | null;
+  sellingUnits: SellingUnitConfig[];
   openingStockQuantity?: string;
   stockQuantity?: string;
   hsnCode?: string;
@@ -44,6 +53,8 @@ export interface ProductInput {
   sellingPrice: string;
   mrp?: string | null;
   sellingQuantity: string;
+  quantityIncrement?: string | null;
+  sellingUnits?: SellingUnitConfig[];
   openingStockQuantity?: string;
   hsnCode?: string;
   gstRate: string;

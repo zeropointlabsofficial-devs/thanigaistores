@@ -1,19 +1,23 @@
 import 'package:flutter/material.dart';
 
 import 'billing_gateway.dart';
+import 'billing_screen.dart';
 import 'receipt_preview_screen.dart';
 import 'receipt_printer.dart';
+import '../products/product_gateway.dart';
 
 class InvoiceHistoryScreen extends StatefulWidget {
   const InvoiceHistoryScreen({
     super.key,
     required this.billingGateway,
     required this.printerGateway,
+    required this.productGateway,
     this.canManage = false,
   });
 
   final BillingGateway billingGateway;
   final ReceiptPrinterGateway printerGateway;
+  final ProductGateway productGateway;
   final bool canManage;
 
   @override
@@ -86,6 +90,44 @@ class _InvoiceHistoryScreenState extends State<InvoiceHistoryScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not open the saved invoice.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _editInvoice(SavedInvoice listedInvoice) async {
+    setState(() => _busyInvoiceIds.add(listedInvoice.id));
+    try {
+      final invoice = await widget.billingGateway.findInvoiceById(
+        listedInvoice.id,
+      );
+      if (!mounted) return;
+      final updated = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => BillingScreen(
+            productGateway: widget.productGateway,
+            billingGateway: widget.billingGateway,
+            receiptPrinterGateway: widget.printerGateway,
+            editingInvoice: invoice,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _busyInvoiceIds.remove(listedInvoice.id));
+      if (updated == true) await _load();
+    } on BillingFailure catch (error) {
+      if (mounted) {
+        setState(() => _busyInvoiceIds.remove(listedInvoice.id));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _busyInvoiceIds.remove(listedInvoice.id));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open the invoice for editing.'),
+          ),
         );
       }
     }
@@ -195,6 +237,14 @@ class _InvoiceHistoryScreenState extends State<InvoiceHistoryScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text('₹ ${invoice.grandTotal}'),
+                        IconButton(
+                          key: Key('editInvoice-${invoice.id}'),
+                          tooltip: 'Edit ${invoice.invoiceNumber}',
+                          onPressed: _busyInvoiceIds.contains(invoice.id)
+                              ? null
+                              : () => _editInvoice(invoice),
+                          icon: const Icon(Icons.edit_outlined),
+                        ),
                         if (widget.canManage)
                           IconButton(
                             key: Key('deleteInvoice-${invoice.id}'),

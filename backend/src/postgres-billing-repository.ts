@@ -14,13 +14,14 @@ import { getDatabasePool } from './database';
 import {
   calculateItemTax,
   centsToMoney,
-  configuredLineTotalCents,
-  microsToUnitPrice,
   milliToQuantity,
   priceToCents,
   quantityToMilli,
-  unitPriceMicros,
 } from './billing-validation';
+import {
+  calculateSavedSellingUnitLine,
+  calculateSellingUnitLine,
+} from './selling-unit-calculation';
 
 interface InvoiceRow {
   id: string;
@@ -58,6 +59,14 @@ interface InvoiceItemRow {
   product_name_snapshot: string;
   sku_snapshot: string;
   unit_snapshot: string;
+  selling_unit_snapshot: string | null;
+  pack_size_snapshot: string | null;
+  unit_measurement_snapshot: string | null;
+  conversion_factor_snapshot: string | null;
+  price_basis_quantity_snapshot: string | null;
+  price_basis_unit_snapshot: string | null;
+  price_basis_type_snapshot: string | null;
+  price_basis_price_snapshot: string | null;
   unit_price: string;
   quantity: string;
   line_total: string;
@@ -76,6 +85,12 @@ interface LockedProductRow {
   unit: string;
   selling_price: string;
   selling_quantity: string;
+  selling_units: Array<{
+    name: string;
+    packSize: string;
+    price?: string;
+    quantityIncrement?: string;
+  }>;
   gst_rate: string;
   hsn_code: string;
   is_active: boolean;
@@ -116,6 +131,10 @@ async function loadInvoice(client: PoolClient, id: string): Promise<Invoice> {
 
   const items = await client.query<InvoiceItemRow>(
     `SELECT id, product_id, product_name_snapshot, sku_snapshot, unit_snapshot,
+            selling_unit_snapshot, pack_size_snapshot, unit_measurement_snapshot,
+            conversion_factor_snapshot, price_basis_quantity_snapshot,
+            price_basis_unit_snapshot, price_basis_type_snapshot,
+            price_basis_price_snapshot,
             unit_price, quantity, line_total, gst_rate_snapshot, taxable_amount,
             cgst_amount, sgst_amount, igst_amount, hsn_code_snapshot
      FROM invoice_items WHERE invoice_id = $1 ORDER BY id`,
@@ -168,6 +187,30 @@ function toInvoice(
         productName: item.product_name_snapshot,
         sku: item.sku_snapshot,
         unit: item.unit_snapshot,
+        ...(item.selling_unit_snapshot === null
+          ? {}
+          : { sellingUnit: item.selling_unit_snapshot }),
+        ...(item.pack_size_snapshot === null
+          ? {}
+          : { packSize: item.pack_size_snapshot }),
+        ...(item.unit_measurement_snapshot === null
+          ? {}
+          : { unitMeasurement: item.unit_measurement_snapshot }),
+        ...(item.conversion_factor_snapshot === null
+          ? {}
+          : { conversionFactor: item.conversion_factor_snapshot }),
+        ...(item.price_basis_quantity_snapshot === null
+          ? {}
+          : { priceBasisQuantity: item.price_basis_quantity_snapshot }),
+        ...(item.price_basis_unit_snapshot === null
+          ? {}
+          : { priceBasisUnit: item.price_basis_unit_snapshot }),
+        ...(item.price_basis_type_snapshot === null
+          ? {}
+          : { priceBasisType: item.price_basis_type_snapshot }),
+        ...(item.price_basis_price_snapshot === null
+          ? {}
+          : { priceBasisPrice: item.price_basis_price_snapshot }),
         unitPrice: item.unit_price,
         quantity: item.quantity,
         lineTotal: item.line_total,
@@ -333,9 +376,14 @@ export class PostgresBillingRepository implements BillingRepository {
       const [items, payments] = await Promise.all([
         client.query<InvoiceItemRow>(
           `SELECT id, invoice_id, product_id, product_name_snapshot,
-                  sku_snapshot, unit_snapshot, unit_price, quantity, line_total,
-                  gst_rate_snapshot, taxable_amount, cgst_amount, sgst_amount,
-                  igst_amount
+                  sku_snapshot, unit_snapshot, selling_unit_snapshot,
+                  pack_size_snapshot, unit_measurement_snapshot,
+                  conversion_factor_snapshot, price_basis_quantity_snapshot,
+                  price_basis_unit_snapshot, price_basis_type_snapshot,
+                  price_basis_price_snapshot,
+                  unit_price, quantity, line_total, gst_rate_snapshot,
+                  taxable_amount, cgst_amount, sgst_amount, igst_amount,
+                  hsn_code_snapshot
            FROM invoice_items
            WHERE invoice_id = ANY($1::bigint[])
            ORDER BY invoice_id, id`,
@@ -405,14 +453,17 @@ export class PostgresBillingRepository implements BillingRepository {
       }
 
       const soldBatches = await client.query<{
+        id: string;
         product_id: string;
         stock_batch_id: string;
         change_quantity: string;
       }>(
-        `SELECT product_id, stock_batch_id, ABS(change_quantity)::text AS change_quantity
+        `SELECT id, product_id, stock_batch_id,
+                ABS(change_quantity)::text AS change_quantity
          FROM inventory_movements
-         WHERE invoice_id = $1 AND reason = 'sale' AND stock_batch_id IS NOT NULL
-         ORDER BY stock_batch_id
+         WHERE invoice_id = $1 AND reason = 'sale'
+           AND stock_batch_id IS NOT NULL AND reversed_at IS NULL
+         ORDER BY product_id, stock_batch_id, id
          FOR UPDATE`,
         [id],
       );
@@ -440,6 +491,10 @@ export class PostgresBillingRepository implements BillingRepository {
             restoredQuantity,
             actorId,
           ],
+        );
+        await client.query(
+          'UPDATE inventory_movements SET reversed_at = NOW() WHERE id = $1',
+          [movement.id],
         );
       }
       await client.query(
@@ -472,6 +527,25 @@ export class PostgresBillingRepository implements BillingRepository {
     createdBy: string,
     request: CreateInvoiceRequest,
   ): Promise<{ invoice: Invoice; replayed: boolean }> {
+    const result = await this.saveInvoice(createdBy, request);
+    if (!result) throw new Error('Invoice could not be saved.');
+    return { invoice: result.invoice, replayed: result.replayed };
+  }
+
+  async updateInvoice(
+    id: string,
+    actorId: string,
+    request: CreateInvoiceRequest,
+  ): Promise<Invoice | null> {
+    const result = await this.saveInvoice(actorId, request, id);
+    return result?.invoice ?? null;
+  }
+
+  private async saveInvoice(
+    createdBy: string,
+    request: CreateInvoiceRequest,
+    invoiceId?: string,
+  ): Promise<{ invoice: Invoice; replayed: boolean } | null> {
     const client = await this.pool().connect();
     const requestHash = createHash('sha256')
       .update(
@@ -493,36 +567,101 @@ export class PostgresBillingRepository implements BillingRepository {
 
     try {
       await client.query('BEGIN');
-      await client.query(
-        'SELECT pg_advisory_xact_lock(hashtextextended($1, 74291011))',
-        [request.idempotencyKey],
-      );
-      const existing = await client.query<{
-        id: string;
-        created_by: string;
-        request_hash: string;
-        has_payments: boolean;
-      }>(
-        `SELECT i.id, i.created_by, i.request_hash,
-           EXISTS (
-             SELECT 1 FROM invoice_payments p WHERE p.invoice_id = i.id
-           ) AS has_payments
-         FROM invoices i WHERE i.idempotency_key = $1`,
-        [request.idempotencyKey],
-      );
-      if (existing.rows[0]) {
-        if (existing.rows[0].created_by !== createdBy) {
-          throw new HttpError(409, 'This idempotency key has already been used by another account.');
+      let originalInvoice: Invoice | null = null;
+      if (invoiceId === undefined) {
+        await client.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 74291011))',
+          [request.idempotencyKey],
+        );
+        const existing = await client.query<{
+          id: string;
+          created_by: string;
+          request_hash: string;
+          has_payments: boolean;
+        }>(
+          `SELECT i.id, i.created_by, i.request_hash,
+             EXISTS (
+               SELECT 1 FROM invoice_payments p WHERE p.invoice_id = i.id
+             ) AS has_payments
+           FROM invoices i WHERE i.idempotency_key = $1`,
+          [request.idempotencyKey],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].created_by !== createdBy) {
+            throw new HttpError(409, 'This idempotency key has already been used by another account.');
+          }
+          if (
+            existing.rows[0].has_payments &&
+            existing.rows[0].request_hash !== requestHash
+          ) {
+            throw new HttpError(409, 'This idempotency key was already used for a different bill.');
+          }
+          const invoice = await loadInvoice(client, existing.rows[0].id);
+          await client.query('COMMIT');
+          return { invoice, replayed: true };
         }
-        if (
-          existing.rows[0].has_payments &&
-          existing.rows[0].request_hash !== requestHash
-        ) {
-          throw new HttpError(409, 'This idempotency key was already used for a different bill.');
+      } else {
+        const locked = await client.query<{
+          id: string;
+          invoice_number: string;
+          voided_at: Date | null;
+        }>(
+          'SELECT id, invoice_number, voided_at FROM invoices WHERE id = $1 FOR UPDATE',
+          [invoiceId],
+        );
+        const invoice = locked.rows[0];
+        if (!invoice || invoice.voided_at) {
+          await client.query('ROLLBACK');
+          return null;
         }
-        const invoice = await loadInvoice(client, existing.rows[0].id);
-        await client.query('COMMIT');
-        return { invoice, replayed: true };
+        originalInvoice = await loadInvoice(client, invoiceId);
+
+        const soldBatches = await client.query<{
+          id: string;
+          product_id: string;
+          stock_batch_id: string | null;
+          change_quantity: string;
+        }>(
+          `SELECT id, product_id, stock_batch_id,
+                  ABS(change_quantity)::text AS change_quantity
+           FROM inventory_movements
+           WHERE invoice_id = $1 AND reason = 'sale' AND reversed_at IS NULL
+           ORDER BY product_id, stock_batch_id NULLS LAST, id
+           FOR UPDATE`,
+          [invoiceId],
+        );
+        for (const movement of soldBatches.rows) {
+          const restoredQuantity = milliToQuantity(
+            quantityToMilli(movement.change_quantity),
+          );
+          if (movement.stock_batch_id !== null) {
+            await client.query(
+              `UPDATE stock_batches
+               SET remaining_quantity = remaining_quantity + $2, updated_at = NOW()
+               WHERE id = $1`,
+              [movement.stock_batch_id, restoredQuantity],
+            );
+          }
+          await client.query(
+            'UPDATE products SET stock_quantity = stock_quantity + $2, updated_at = NOW() WHERE id = $1',
+            [movement.product_id, restoredQuantity],
+          );
+          await client.query(
+            `INSERT INTO inventory_movements (
+               product_id, stock_batch_id, change_quantity, reason, created_by
+             ) VALUES ($1, $2, $3, 'adjustment', $4)`,
+            [
+              movement.product_id,
+              movement.stock_batch_id,
+              restoredQuantity,
+              createdBy,
+            ],
+          );
+          await client.query(
+            'UPDATE inventory_movements SET reversed_at = NOW() WHERE id = $1',
+            [movement.id],
+          );
+        }
       }
 
       const settingsResult = await client.query<GstSettingsRow>(
@@ -545,7 +684,8 @@ export class PostgresBillingRepository implements BillingRepository {
       const interstate = request.saleStateCode !== settings.stateCode;
       const ids = request.items.map((item) => item.productId);
       const products = await client.query<LockedProductRow>(
-        `SELECT id, name, sku, unit, selling_price, selling_quantity, gst_rate, hsn_code, is_active
+        `SELECT id, name, sku, unit, selling_price, selling_quantity,
+                selling_units, gst_rate, hsn_code, is_active
          FROM products WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE`,
         [ids],
       );
@@ -556,20 +696,40 @@ export class PostgresBillingRepository implements BillingRepository {
         if (!product || !product.is_active) {
           throw new HttpError(409, 'A product in the cart is no longer available.');
         }
-        const configuredPrice = item.unitPrice ?? product.selling_price;
-        const unitPriceCents = priceToCents(configuredPrice);
-        if (unitPriceCents <= 0n) {
-          throw new HttpError(409, `${product.name} has an invalid amount.`);
-        }
-        const sellingQuantityMilli = quantityToMilli(product.selling_quantity);
-        if (sellingQuantityMilli <= 0n) {
-          throw new Error(`Product ${product.id} has an invalid selling quantity.`);
-        }
-        const subtotalCents = configuredLineTotalCents(
-          centsToMoney(unitPriceCents),
-          item.quantity,
-          product.selling_quantity,
+        const previousItem = originalInvoice?.items.find(
+          (savedItem) => savedItem.productId === item.productId,
         );
+        const requestedSellingUnit = item.sellingUnit ?? 'Original Unit';
+        const sameSavedSellingUnit =
+          previousItem !== undefined &&
+          (previousItem.sellingUnit ?? 'Original Unit').toLowerCase() ===
+            requestedSellingUnit.toLowerCase();
+        const hasSavedPriceBasis =
+          sameSavedSellingUnit &&
+          previousItem?.conversionFactor !== undefined &&
+          previousItem.priceBasisQuantity !== undefined &&
+          previousItem.priceBasisType !== undefined &&
+          previousItem.priceBasisPrice !== undefined;
+        const calculation = hasSavedPriceBasis
+          ? calculateSavedSellingUnitLine({
+              snapshot: previousItem,
+              quantity: item.quantity,
+              productName: product.name,
+              currentProductUnit: product.unit,
+            })
+          : calculateSellingUnitLine({
+              product: {
+                name: product.name,
+                unit: product.unit,
+                sellingPrice: product.selling_price,
+                sellingQuantity: product.selling_quantity,
+                sellingUnits: product.selling_units ?? [],
+              },
+              quantity: item.quantity,
+              selectedUnit: item.sellingUnit,
+              requestedPrice: item.unitPrice,
+              allowRequestedPrice: request.invoiceType === 'bulk',
+            });
         const gstRate =
           request.invoiceType === 'bulk'
             ? item.gstRate ?? product.gst_rate
@@ -578,11 +738,8 @@ export class PostgresBillingRepository implements BillingRepository {
           request.invoiceType === 'bulk'
             ? item.hsnCode ?? product.hsn_code
             : product.hsn_code;
-        const unitPrice = microsToUnitPrice(
-          unitPriceMicros(configuredPrice, product.selling_quantity),
-        );
         const tax = calculateItemTax(
-          subtotalCents,
+            calculation.lineTotalCents,
           gstRate,
           settings.gstEnabled,
           settings.priceMode === 'inclusive',
@@ -593,11 +750,32 @@ export class PostgresBillingRepository implements BillingRepository {
         }
         return {
           product,
+          productNameSnapshot:
+            sameSavedSellingUnit && previousItem
+              ? previousItem.productName
+              : product.name,
+          skuSnapshot:
+            sameSavedSellingUnit && previousItem
+              ? previousItem.sku
+              : product.sku ?? '',
+          unitSnapshot:
+            sameSavedSellingUnit && previousItem
+              ? previousItem.unit
+              : product.unit,
           gstRate,
           hsnCode,
           quantity: item.quantity,
-          unitPrice,
-          subtotalCents,
+          unitPrice: calculation.unitPrice,
+          sellingUnit: calculation.sellingUnit,
+          packSize: calculation.packSize,
+          unitMeasurement: calculation.unitMeasurement,
+          conversionFactor: calculation.conversionFactor,
+          priceBasisQuantity: calculation.priceBasisQuantity,
+          priceBasisUnit: calculation.priceBasisUnit,
+          priceBasisType: calculation.priceBasisType,
+          priceBasisPrice: calculation.priceBasisPrice,
+          stockQuantityMilli: calculation.stockQuantityMilli,
+          subtotalCents: calculation.lineTotalCents,
           tax,
         };
       });
@@ -605,7 +783,7 @@ export class PostgresBillingRepository implements BillingRepository {
       const allocationsByProduct = new Map<string, StockAllocation[]>();
       const allocatedQuantityByProduct = new Map<string, bigint>();
       for (const item of snapshots) {
-        const requiredMilli = quantityToMilli(item.quantity);
+        const requiredMilli = item.stockQuantityMilli;
         const availableBatches = await client.query<{
           id: string;
           remaining_quantity: string;
@@ -685,7 +863,35 @@ export class PostgresBillingRepository implements BillingRepository {
         );
       }
 
-      const invoiceResult = await client.query<InvoiceRow>(
+      const invoiceValues = [
+        request.idempotencyKey,
+        createdBy,
+        cashierName,
+        centsToMoney(subtotalCents),
+        centsToMoney(discountCents),
+        centsToMoney(grandTotalCents),
+        requestHash,
+        settings.gstEnabled,
+        settings.priceMode,
+        settings.stateCode,
+        request.saleStateCode,
+        centsToMoney(taxableCents),
+        settings.businessName,
+        settings.businessAddress,
+        settings.businessPhone,
+        settings.gstin,
+        centsToMoney(cgstCents),
+        centsToMoney(sgstCents),
+        centsToMoney(igstCents),
+        centsToMoney(totalTaxCents),
+        request.invoiceType ?? 'retail',
+        request.customerName ?? '',
+        request.customerAddress ?? '',
+        request.customerGstin ?? '',
+        request.placeOfSupply ?? '',
+      ];
+      const invoiceResult = invoiceId === undefined
+        ? await client.query<InvoiceRow>(
         `INSERT INTO invoices (
            invoice_number, idempotency_key, created_by, cashier_name_snapshot,
            subtotal, discount_amount, grand_total,
@@ -709,50 +915,90 @@ export class PostgresBillingRepository implements BillingRepository {
            sale_state_code_snapshot, business_name_snapshot,
            business_address_snapshot, business_phone_snapshot, gstin_snapshot, taxable_amount, cgst_amount, sgst_amount,
            igst_amount, total_tax, created_at`,
-        [
-          request.idempotencyKey,
-          createdBy,
-          cashierName,
-          centsToMoney(subtotalCents),
-          centsToMoney(discountCents),
-          centsToMoney(grandTotalCents),
-          requestHash,
-          settings.gstEnabled,
-          settings.priceMode,
-          settings.stateCode,
-          request.saleStateCode,
-          centsToMoney(taxableCents),
-          settings.businessName,
-          settings.businessAddress,
-          settings.businessPhone,
-          settings.gstin,
-          centsToMoney(cgstCents),
-          centsToMoney(sgstCents),
-          centsToMoney(igstCents),
-          centsToMoney(totalTaxCents),
-          request.invoiceType ?? 'retail',
-          request.customerName ?? '',
-          request.customerAddress ?? '',
-          request.customerGstin ?? '',
-          request.placeOfSupply ?? '',
-        ],
-      );
+        invoiceValues,
+      )
+        : await client.query<InvoiceRow>(
+            `UPDATE invoices
+             SET subtotal = $2, discount_amount = $3, grand_total = $4,
+                 request_hash = $5, gst_enabled_snapshot = $6,
+                 price_mode_snapshot = $7, shop_state_code_snapshot = $8,
+                 sale_state_code_snapshot = $9, taxable_amount = $10,
+                 business_name_snapshot = $11, business_address_snapshot = $12,
+                 business_phone_snapshot = $13, gstin_snapshot = $14,
+                 cgst_amount = $15, sgst_amount = $16, igst_amount = $17,
+                 total_tax = $18, invoice_type = $19,
+                 customer_name_snapshot = $20, customer_address_snapshot = $21,
+                 customer_gstin_snapshot = $22, place_of_supply_snapshot = $23
+             WHERE id = $1
+             RETURNING id, invoice_number, created_by, cashier_name_snapshot,
+               subtotal, discount_amount, grand_total,
+               gst_enabled_snapshot, price_mode_snapshot, shop_state_code_snapshot,
+               sale_state_code_snapshot, business_name_snapshot,
+               business_address_snapshot, business_phone_snapshot, gstin_snapshot,
+               taxable_amount, cgst_amount, sgst_amount, igst_amount, total_tax,
+               created_at`,
+            [
+              invoiceId,
+              centsToMoney(subtotalCents),
+              centsToMoney(discountCents),
+              centsToMoney(grandTotalCents),
+              requestHash,
+              settings.gstEnabled,
+              settings.priceMode,
+              settings.stateCode,
+              request.saleStateCode,
+              centsToMoney(taxableCents),
+              settings.businessName,
+              settings.businessAddress,
+              settings.businessPhone,
+              settings.gstin,
+              centsToMoney(cgstCents),
+              centsToMoney(sgstCents),
+              centsToMoney(igstCents),
+              centsToMoney(totalTaxCents),
+              request.invoiceType ?? 'retail',
+              request.customerName ?? '',
+              request.customerAddress ?? '',
+              request.customerGstin ?? '',
+              request.placeOfSupply ?? '',
+            ],
+          );
       const invoiceRow = invoiceResult.rows[0];
       if (!invoiceRow) throw new Error('Invoice could not be saved.');
 
+      if (invoiceId !== undefined) {
+        await client.query('DELETE FROM invoice_items WHERE invoice_id = $1', [
+          invoiceRow.id,
+        ]);
+      }
       for (const item of snapshots) {
         await client.query(
           `INSERT INTO invoice_items (
              invoice_id, product_id, product_name_snapshot, sku_snapshot, unit_snapshot,
+             selling_unit_snapshot, pack_size_snapshot, unit_measurement_snapshot,
+             conversion_factor_snapshot, price_basis_quantity_snapshot,
+             price_basis_unit_snapshot, price_basis_type_snapshot,
+             price_basis_price_snapshot,
              unit_price, quantity, line_total, gst_rate_snapshot, taxable_amount,
              cgst_amount, sgst_amount, igst_amount, hsn_code_snapshot
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+             $14, $15, $16, $17, $18, $19, $20, $21, $22
+           )`,
           [
             invoiceRow.id,
             item.product.id,
-            item.product.name,
-            item.product.sku ?? '',
-            item.product.unit,
+            item.productNameSnapshot,
+            item.skuSnapshot,
+            item.unitSnapshot,
+            item.sellingUnit ?? null,
+            item.packSize ?? null,
+            item.unitMeasurement,
+            item.conversionFactor,
+            item.priceBasisQuantity,
+            item.priceBasisUnit,
+            item.priceBasisType,
+            item.priceBasisPrice,
             item.unitPrice,
             item.quantity,
             centsToMoney(item.subtotalCents),
@@ -798,6 +1044,12 @@ export class PostgresBillingRepository implements BillingRepository {
         );
       }
 
+      if (invoiceId !== undefined) {
+        await client.query(
+          'DELETE FROM invoice_payments WHERE invoice_id = $1',
+          [invoiceRow.id],
+        );
+      }
       for (const payment of request.payments) {
         await client.query(
           'INSERT INTO invoice_payments (invoice_id, method, amount) VALUES ($1, $2, $3)',
@@ -805,18 +1057,34 @@ export class PostgresBillingRepository implements BillingRepository {
         );
       }
 
-      await insertAuditEvent(client, {
-        actorId: createdBy,
-        action: 'invoice.created',
-        entityType: 'invoice',
-        entityId: invoiceRow.id,
-        details: {
-          invoiceNumber: invoiceRow.invoice_number,
-          grandTotal: invoiceRow.grand_total,
-        },
-      });
+      const updatedInvoice = await loadInvoice(client, invoiceRow.id);
+      await insertAuditEvent(
+        client,
+        invoiceId === undefined
+          ? {
+              actorId: createdBy,
+              action: 'invoice.created',
+              entityType: 'invoice',
+              entityId: invoiceRow.id,
+              details: {
+                invoiceNumber: invoiceRow.invoice_number,
+                grandTotal: invoiceRow.grand_total,
+              },
+            }
+          : {
+              actorId: createdBy,
+              action: 'invoice.updated',
+              entityType: 'invoice',
+              entityId: invoiceRow.id,
+              details: {
+                invoiceNumber: invoiceRow.invoice_number,
+                before: originalInvoice,
+                after: updatedInvoice,
+              },
+            },
+      );
       await client.query('COMMIT');
-      return { invoice: await loadInvoice(client, invoiceRow.id), replayed: false };
+      return { invoice: updatedInvoice, replayed: false };
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;

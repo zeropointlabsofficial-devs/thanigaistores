@@ -43,6 +43,8 @@ before(async () => {
       '018_product_units_boxes_saram.sql',
       '019_fix_legacy_product_unit_constraint.sql',
       '020_add_bag_product_unit.sql',
+      '024_configured_selling_units.sql',
+      '025_product_quantity_increments.sql',
     ]) {
       const migration = await readFile(
         path.resolve(__dirname, `../migrations/${file}`),
@@ -218,6 +220,30 @@ it(
     ok(updated);
     equal(updated.name, 'TEST ONLY - Updated Database CRUD');
     equal(updated.sellingPrice, '3.75');
+    const configured = await postgresProductRepository.update(created.id, {
+      ...input,
+      name: updated.name,
+      quantityIncrement: '0.500',
+      sellingUnits: [
+        {
+          name: 'Packet',
+          packSize: '6.000',
+          price: '10.00',
+          quantityIncrement: '2.000',
+        },
+      ],
+    });
+    ok(configured);
+    equal(configured.quantityIncrement, '0.500');
+    const legacyClientUpdate = await postgresProductRepository.update(
+      created.id,
+      { ...input, name: updated.name, sellingUnits: undefined },
+    );
+    ok(legacyClientUpdate);
+    equal(legacyClientUpdate.quantityIncrement, configured.quantityIncrement);
+    deepStrictEqual(legacyClientUpdate.sellingUnits, configured.sellingUnits);
+    equal(legacyClientUpdate.unit, input.unit);
+    equal(legacyClientUpdate.sellingQuantity, input.sellingQuantity);
     const legacyFields = await getDatabasePool().query<{
       stock_quantity: string;
       low_stock_threshold: string;

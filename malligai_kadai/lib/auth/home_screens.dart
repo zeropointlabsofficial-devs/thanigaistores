@@ -315,6 +315,7 @@ class _RoleHomeScreenState extends State<_RoleHomeScreen> {
         builder: (_) => InvoiceHistoryScreen(
           billingGateway: widget.billingGateway,
           printerGateway: _receiptPrinterGateway,
+          productGateway: widget.productGateway,
           canManage: _isAdmin,
         ),
       ),

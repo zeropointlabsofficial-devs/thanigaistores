@@ -12,6 +12,7 @@ class InvoiceCartItem {
     required this.productId,
     required this.quantity,
     required this.unitPrice,
+    this.sellingUnit,
     this.hsnCode,
     this.gstRate,
   });
@@ -19,6 +20,7 @@ class InvoiceCartItem {
   final String productId;
   final String quantity;
   final String unitPrice;
+  final String? sellingUnit;
   final String? hsnCode;
   final String? gstRate;
 
@@ -28,6 +30,7 @@ class InvoiceCartItem {
       'quantity': quantity,
       'unitPrice': unitPrice,
     };
+    if (sellingUnit != null) json['sellingUnit'] = sellingUnit!;
     if (hsnCode != null) json['hsnCode'] = hsnCode!;
     if (gstRate != null) json['gstRate'] = gstRate!;
     return json;
@@ -105,9 +108,18 @@ class GstSettings {
 
 class SavedInvoiceItem {
   const SavedInvoiceItem({
+    this.productId = '',
     required this.productName,
     required this.sku,
     required this.unit,
+    this.sellingUnit,
+    this.packSize,
+    this.unitMeasurement,
+    this.conversionFactor,
+    this.priceBasisQuantity,
+    this.priceBasisUnit,
+    this.priceBasisType,
+    this.priceBasisPrice,
     required this.unitPrice,
     required this.quantity,
     required this.lineTotal,
@@ -119,9 +131,18 @@ class SavedInvoiceItem {
     this.hsnCode = '',
   });
 
+  final String productId;
   final String productName;
   final String sku;
   final String unit;
+  final String? sellingUnit;
+  final String? packSize;
+  final String? unitMeasurement;
+  final String? conversionFactor;
+  final String? priceBasisQuantity;
+  final String? priceBasisUnit;
+  final String? priceBasisType;
+  final String? priceBasisPrice;
   final String unitPrice;
   final String quantity;
   final String lineTotal;
@@ -145,9 +166,18 @@ class SavedInvoiceItem {
     }
 
     return SavedInvoiceItem(
+      productId: value['productId']?.toString() ?? '',
       productName: text('productName'),
       sku: text('sku'),
       unit: text('unit'),
+      sellingUnit: value['sellingUnit']?.toString(),
+      packSize: value['packSize']?.toString(),
+      unitMeasurement: value['unitMeasurement']?.toString(),
+      conversionFactor: value['conversionFactor']?.toString(),
+      priceBasisQuantity: value['priceBasisQuantity']?.toString(),
+      priceBasisUnit: value['priceBasisUnit']?.toString(),
+      priceBasisType: value['priceBasisType']?.toString(),
+      priceBasisPrice: value['priceBasisPrice']?.toString(),
       unitPrice: text('unitPrice'),
       quantity: text('quantity'),
       lineTotal: text('lineTotal'),
@@ -307,6 +337,19 @@ abstract interface class BillingGateway {
     String customerGstin = '',
     String placeOfSupply = '',
   });
+  Future<SavedInvoice> updateInvoice({
+    required String id,
+    required String idempotencyKey,
+    required List<InvoiceCartItem> items,
+    required String saleStateCode,
+    String discountAmount = '0.00',
+    required List<InvoicePayment> payments,
+    String invoiceType = 'retail',
+    String customerName = '',
+    String customerAddress = '',
+    String customerGstin = '',
+    String placeOfSupply = '',
+  });
   Future<List<SavedInvoice>> listInvoices({int limit = 50});
   Future<SavedInvoice> findInvoiceById(String id);
   Future<void> voidInvoice(String id);
@@ -433,6 +476,49 @@ class HttpBillingGateway implements BillingGateway {
       body['invoice'],
       replayed: body['replayed'] == true,
     );
+  }
+
+  @override
+  Future<SavedInvoice> updateInvoice({
+    required String id,
+    required String idempotencyKey,
+    required List<InvoiceCartItem> items,
+    required String saleStateCode,
+    String discountAmount = '0.00',
+    required List<InvoicePayment> payments,
+    String invoiceType = 'retail',
+    String customerName = '',
+    String customerAddress = '',
+    String customerGstin = '',
+    String placeOfSupply = '',
+  }) async {
+    if (!RegExp(r'^[1-9]\d*$').hasMatch(id)) {
+      throw const BillingFailure('Invoice ID must be a positive integer.');
+    }
+    final token = await _readToken();
+    final body = await _sendJson(
+      _httpClient.put(
+        _baseUri.resolve('/invoices/$id'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'idempotencyKey': idempotencyKey,
+          'items': items.map((item) => item.toJson()).toList(),
+          'saleStateCode': saleStateCode,
+          'discountAmount': discountAmount,
+          'gstAmount': '0.00',
+          'payments': payments.map((payment) => payment.toJson()).toList(),
+          'invoiceType': invoiceType,
+          'customerName': customerName,
+          'customerAddress': customerAddress,
+          'customerGstin': customerGstin,
+          'placeOfSupply': placeOfSupply,
+        }),
+      ),
+    );
+    return SavedInvoice.fromJson(body['invoice'], replayed: false);
   }
 
   @override

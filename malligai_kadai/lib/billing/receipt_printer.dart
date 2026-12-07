@@ -18,10 +18,12 @@ BigInt _a4Cents(String value) {
   if (parts.isEmpty || !RegExp(r'^\d+$').hasMatch(parts.first)) {
     return BigInt.zero;
   }
-  return BigInt.parse(parts.first) * BigInt.from(100) +
-      BigInt.parse(
-        parts.length > 1 ? parts[1].padRight(2, '0').substring(0, 2) : '00',
-      );
+  final fraction = parts.length > 1
+      ? parts[1].padRight(6, '0').substring(0, 6)
+      : '000000';
+  final micros =
+      BigInt.parse(parts.first) * BigInt.from(1000000) + BigInt.parse(fraction);
+  return (micros + BigInt.from(5000)) ~/ BigInt.from(10000);
 }
 
 String _a4Money(BigInt cents) =>
@@ -32,6 +34,25 @@ String _a4FormatQuantity(String value) {
   if (fraction.length < 2) return fraction.first;
   return '${fraction.first}.${fraction[1].replaceFirst(RegExp(r'0+$'), '')}'
       .replaceFirst(RegExp(r'\.$'), '');
+}
+
+String _a4FormatUnitPrice(String value) {
+  final match = RegExp(r'^(\d+)(?:\.(\d{1,6}))?$').firstMatch(value.trim());
+  if (match == null) return value;
+  var fraction = (match.group(2) ?? '').padRight(2, '0');
+  while (fraction.length > 2 && fraction.endsWith('0')) {
+    fraction = fraction.substring(0, fraction.length - 1);
+  }
+  return '${match.group(1)}.$fraction';
+}
+
+String _invoiceUnitLabel(SavedInvoiceItem item) {
+  final measurement =
+      item.unitMeasurement ??
+      '${_a4FormatQuantity(item.packSize ?? '1.000')} '
+          '${displayProductUnit(item.unit)}';
+  if (ReceiptFormatter.isOriginalSellingUnit(item)) return measurement;
+  return '${item.sellingUnit}\n$measurement';
 }
 
 String _a4FormatDateTime(String value) {
@@ -585,6 +606,24 @@ class WindowsReceiptPrinterGateway implements ReceiptPrinterGateway {
         ),
       ],
     );
+    pw.Widget tableCell(
+      String value, {
+      pw.TextAlign align = pw.TextAlign.left,
+      bool bold = false,
+      bool softWrap = true,
+    }) => pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(vertical: 2),
+      child: pw.Text(
+        value,
+        textAlign: align,
+        softWrap: softWrap,
+        style: pw.TextStyle(
+          font: bold ? monoBoldFont : monoFont,
+          fontFallback: [fallbackFont],
+          fontSize: 12,
+        ),
+      ),
+    );
     pw.Widget dashed() => pw.Container(
       width: double.infinity,
       child: pw.Divider(
@@ -594,217 +633,176 @@ class WindowsReceiptPrinterGateway implements ReceiptPrinterGateway {
       ),
     );
     document.addPage(
-      pw.Page(
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         margin: const pw.EdgeInsets.fromLTRB(28, 28, 28, 28),
-        build: (context) => pw.Center(
-          child: pw.Container(
-            width: double.infinity,
-            child: pw.Column(
-              mainAxisSize: pw.MainAxisSize.min,
-              crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-              children: [
-                pw.Center(
-                  child: pw.Image(
-                    logo,
-                    width: 58 * PdfPageFormat.mm,
-                    height: 36 * PdfPageFormat.mm,
-                    fit: pw.BoxFit.contain,
-                  ),
-                ),
-                pw.SizedBox(height: 2 * PdfPageFormat.mm),
-                pw.Center(
-                  child: pw.Text(
-                    'THANIGAI STORES',
-                    style: pw.TextStyle(
-                      font: monoBoldFont,
-                      fontFallback: [fallbackFont],
-                      fontSize: 24,
-                    ),
-                  ),
-                ),
-                pw.SizedBox(height: 8 * PdfPageFormat.mm),
-                dashed(),
-                pw.SizedBox(height: 5 * PdfPageFormat.mm),
-                pair('Bill No:', '#${invoice.invoiceNumber}', fontSize: 14),
-                pw.SizedBox(height: 2.5 * PdfPageFormat.mm),
-                pair(
-                  'Date:',
-                  _a4FormatDateTime(invoice.createdAt),
-                  fontSize: 14,
-                ),
-                pw.SizedBox(height: 2.5 * PdfPageFormat.mm),
-                pair('Cashier:', invoice.cashierName, fontSize: 14),
-                pw.SizedBox(height: 6 * PdfPageFormat.mm),
-                dashed(),
-                pw.SizedBox(height: 6 * PdfPageFormat.mm),
-                pw.Table(
-                  columnWidths: {
-                    0: const pw.FlexColumnWidth(5),
-                    1: const pw.FlexColumnWidth(1),
-                    2: const pw.FlexColumnWidth(1.7),
-                    3: const pw.FlexColumnWidth(1.8),
-                  },
-                  children: [
-                    pw.TableRow(
-                      children: [
-                        pw.Text(
-                          'Item',
-                          style: pw.TextStyle(
-                            font: monoBoldFont,
-                            fontFallback: [fallbackFont],
-                            fontSize: 14,
-                          ),
-                        ),
-                        pw.Text(
-                          'Qty',
-                          textAlign: pw.TextAlign.right,
-                          softWrap: false,
-                          style: pw.TextStyle(
-                            font: monoBoldFont,
-                            fontFallback: [fallbackFont],
-                            fontSize: 14,
-                          ),
-                        ),
-                        pw.Text(
-                          'Price',
-                          textAlign: pw.TextAlign.right,
-                          softWrap: false,
-                          style: pw.TextStyle(
-                            font: monoBoldFont,
-                            fontFallback: [fallbackFont],
-                            fontSize: 14,
-                          ),
-                        ),
-                        pw.Text(
-                          'Total',
-                          textAlign: pw.TextAlign.right,
-                          softWrap: false,
-                          style: pw.TextStyle(
-                            font: monoBoldFont,
-                            fontFallback: [fallbackFont],
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
-                    ),
-                    for (final item in invoice.items)
-                      pw.TableRow(
-                        verticalAlignment: pw.TableCellVerticalAlignment.full,
-                        children: [
-                          pw.Text(
-                            item.productName,
-                            style: pw.TextStyle(
-                              font: monoFont,
-                              fontFallback: [fallbackFont],
-                              fontSize: 14,
-                            ),
-                          ),
-                          pw.Text(
-                            item.quantity,
-                            textAlign: pw.TextAlign.right,
-                            softWrap: false,
-                            style: pw.TextStyle(
-                              font: monoFont,
-                              fontFallback: [fallbackFont],
-                              fontSize: 14,
-                            ),
-                          ),
-                          pw.Text(
-                            '₹${item.unitPrice}',
-                            textAlign: pw.TextAlign.right,
-                            softWrap: false,
-                            style: pw.TextStyle(
-                              font: monoFont,
-                              fontFallback: [fallbackFont],
-                              fontSize: 14,
-                            ),
-                          ),
-                          pw.Text(
-                            '₹${item.lineTotal}',
-                            textAlign: pw.TextAlign.right,
-                            softWrap: false,
-                            style: pw.TextStyle(
-                              font: monoFont,
-                              fontFallback: [fallbackFont],
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                  ],
-                ),
-                pw.SizedBox(height: 5 * PdfPageFormat.mm),
-                dashed(),
-                pw.SizedBox(height: 5 * PdfPageFormat.mm),
-                pair('Subtotal', '₹${invoice.subtotal}', fontSize: 15),
-                if (invoice.gstEnabled) ...[
-                  pw.SizedBox(height: 3 * PdfPageFormat.mm),
-                  pair('GST', '₹${invoice.totalTax}', fontSize: 15),
-                ],
-                pw.SizedBox(height: 5 * PdfPageFormat.mm),
-                pair(
-                  'TOTAL',
-                  '₹${invoice.grandTotal}',
-                  bold: true,
-                  fontSize: 19,
-                ),
-                pw.SizedBox(height: 3 * PdfPageFormat.mm),
-                pair('Total Items', '${invoice.items.length}', fontSize: 14),
-                pw.SizedBox(height: 3 * PdfPageFormat.mm),
-                pair(
-                  'Payment method',
-                  invoice.payments.isEmpty
-                      ? 'Not recorded'
-                      : invoice.payments
-                            .map(
-                              (payment) =>
-                                  '${payment.method.toUpperCase()} ₹${payment.amount}',
-                            )
-                            .join(' + '),
-                  fontSize: 14,
-                ),
-                pw.SizedBox(height: 6 * PdfPageFormat.mm),
-                dashed(),
-                pw.SizedBox(height: 6 * PdfPageFormat.mm),
-                pw.Center(
-                  child: pw.Text(
-                    testMode
-                        ? 'PRINTER TEST ONLY'
-                        : 'THANK YOU! VISIT US AGAIN!',
-                    style: pw.TextStyle(
-                      font: monoBoldFont,
-                      fontFallback: [fallbackFont],
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-                pw.SizedBox(height: 2.5 * PdfPageFormat.mm),
-                pw.Center(
-                  child: pw.Text(
-                    'Developed By ZEROPOINT LABS',
-                    style: pw.TextStyle(
-                      font: monoFont,
-                      fontFallback: [fallbackFont],
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                pw.SizedBox(height: 0.8 * PdfPageFormat.mm),
-                pw.Center(
-                  child: pw.Text(
-                    'www.zeropointlabs.in',
-                    style: pw.TextStyle(
-                      font: monoFont,
-                      fontFallback: [fallbackFont],
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              ],
+        build: (context) => [
+          pw.Center(
+            child: pw.Image(
+              logo,
+              width: 50 * PdfPageFormat.mm,
+              height: 31 * PdfPageFormat.mm,
+              fit: pw.BoxFit.contain,
             ),
           ),
-        ),
+          pw.SizedBox(height: 1.5 * PdfPageFormat.mm),
+          pw.Center(
+            child: pw.Text(
+              'THANIGAI STORES',
+              style: pw.TextStyle(
+                font: monoBoldFont,
+                fontFallback: [fallbackFont],
+                fontSize: 21,
+              ),
+            ),
+          ),
+          pw.SizedBox(height: 4 * PdfPageFormat.mm),
+          dashed(),
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          pair('Bill No:', '#${invoice.invoiceNumber}', fontSize: 13),
+          pw.SizedBox(height: 2 * PdfPageFormat.mm),
+          pair('Date:', _a4FormatDateTime(invoice.createdAt), fontSize: 13),
+          pw.SizedBox(height: 2 * PdfPageFormat.mm),
+          pair('Cashier:', invoice.cashierName, fontSize: 13),
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          dashed(),
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          pw.Table(
+            columnWidths: {
+              0: const pw.FlexColumnWidth(5),
+              1: const pw.FlexColumnWidth(1.5),
+              2: const pw.FlexColumnWidth(1.4),
+              3: const pw.FlexColumnWidth(2.4),
+              4: const pw.FlexColumnWidth(2.4),
+            },
+            children: [
+              pw.TableRow(
+                repeat: true,
+                children: [
+                  tableCell('Item', bold: true),
+                  tableCell('Unit', align: pw.TextAlign.center, bold: true),
+                  tableCell(
+                    'Qty',
+                    align: pw.TextAlign.right,
+                    bold: true,
+                    softWrap: false,
+                  ),
+                  tableCell(
+                    'Price',
+                    align: pw.TextAlign.right,
+                    bold: true,
+                    softWrap: false,
+                  ),
+                  tableCell(
+                    'Total',
+                    align: pw.TextAlign.right,
+                    bold: true,
+                    softWrap: false,
+                  ),
+                ],
+              ),
+              for (final item in invoice.items)
+                pw.TableRow(
+                  verticalAlignment: pw.TableCellVerticalAlignment.full,
+                  children: [
+                    tableCell(item.productName),
+                    tableCell(
+                      _invoiceUnitLabel(item),
+                      align: pw.TextAlign.center,
+                    ),
+                    tableCell(
+                      _a4FormatQuantity(item.quantity),
+                      align: pw.TextAlign.right,
+                      softWrap: false,
+                    ),
+                    tableCell(
+                      '₹${_a4FormatUnitPrice(item.unitPrice)}',
+                      align: pw.TextAlign.right,
+                      softWrap: false,
+                    ),
+                    tableCell(
+                      '₹${_a4Money(_a4Cents(item.lineTotal))}',
+                      align: pw.TextAlign.right,
+                      softWrap: false,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          dashed(),
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          pair(
+            'Subtotal',
+            '₹${_a4Money(_a4Cents(invoice.subtotal))}',
+            fontSize: 14,
+          ),
+          if (invoice.gstEnabled) ...[
+            pw.SizedBox(height: 2 * PdfPageFormat.mm),
+            pair(
+              'GST',
+              '₹${_a4Money(_a4Cents(invoice.totalTax))}',
+              fontSize: 14,
+            ),
+          ],
+          pw.SizedBox(height: 3 * PdfPageFormat.mm),
+          pair(
+            'TOTAL',
+            '₹${_a4Money(_a4Cents(invoice.grandTotal))}',
+            bold: true,
+            fontSize: 17,
+          ),
+          pw.SizedBox(height: 2 * PdfPageFormat.mm),
+          pair('Total Items', '${invoice.items.length}', fontSize: 13),
+          pw.SizedBox(height: 2 * PdfPageFormat.mm),
+          pair(
+            'Payment method',
+            invoice.payments.isEmpty
+                ? 'Not recorded'
+                : invoice.payments
+                      .map(
+                        (payment) =>
+                            '${payment.method.toUpperCase()} ₹${_a4Money(_a4Cents(payment.amount))}',
+                      )
+                      .join(' + '),
+            fontSize: 13,
+          ),
+          pw.SizedBox(height: 4 * PdfPageFormat.mm),
+          dashed(),
+          pw.SizedBox(height: 4 * PdfPageFormat.mm),
+          pw.Center(
+            child: pw.Text(
+              testMode ? 'PRINTER TEST ONLY' : 'THANK YOU! VISIT US AGAIN!',
+              style: pw.TextStyle(
+                font: monoBoldFont,
+                fontFallback: [fallbackFont],
+                fontSize: 15,
+              ),
+            ),
+          ),
+          pw.SizedBox(height: 2 * PdfPageFormat.mm),
+          pw.Center(
+            child: pw.Text(
+              'Developed By ZEROPOINT LABS',
+              style: pw.TextStyle(
+                font: monoFont,
+                fontFallback: [fallbackFont],
+                fontSize: 11,
+              ),
+            ),
+          ),
+          pw.SizedBox(height: 0.8 * PdfPageFormat.mm),
+          pw.Center(
+            child: pw.Text(
+              'www.zeropointlabs.in',
+              style: pw.TextStyle(
+                font: monoFont,
+                fontFallback: [fallbackFont],
+                fontSize: 11,
+              ),
+            ),
+          ),
+        ],
       ),
     );
     return document.save();
@@ -931,8 +929,11 @@ class WindowsReceiptPrinterGateway implements ReceiptPrinterGateway {
               _a4FormatQuantity(item.quantity),
               align: pw.TextAlign.center,
             ),
-            textCell(displayProductUnit(item.unit), align: pw.TextAlign.center),
-            textCell(item.unitPrice, align: pw.TextAlign.right),
+            textCell(_invoiceUnitLabel(item), align: pw.TextAlign.center),
+            textCell(
+              _a4FormatUnitPrice(item.unitPrice),
+              align: pw.TextAlign.right,
+            ),
             textCell('${item.gstRate}%', align: pw.TextAlign.right),
             textCell(gstAmount, align: pw.TextAlign.right),
             textCell(
@@ -1788,8 +1789,8 @@ class WindowsReceiptPrinterGateway implements ReceiptPrinterGateway {
             cell(item.hsnCode),
             cell(item.productName),
             cell(_a4FormatQuantity(item.quantity)),
-            cell(displayProductUnit(item.unit)),
-            cell(item.unitPrice, align: pw.TextAlign.right),
+            cell(_invoiceUnitLabel(item)),
+            cell(_a4FormatUnitPrice(item.unitPrice), align: pw.TextAlign.right),
             cell('${item.gstRate}%', align: pw.TextAlign.right),
             cell(gstAmount, align: pw.TextAlign.right),
             cell(_a4Money(_a4Cents(item.lineTotal)), align: pw.TextAlign.right),

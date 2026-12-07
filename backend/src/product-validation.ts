@@ -1,5 +1,10 @@
 import { HttpError } from './auth';
-import { productUnits, ProductInput, ProductUnit } from './product-types';
+import {
+  productUnits,
+  ProductInput,
+  ProductUnit,
+  SellingUnitConfig,
+} from './product-types';
 
 function requiredText(
   value: unknown,
@@ -71,6 +76,18 @@ export function validateProductInput(body: Record<string, unknown>): ProductInpu
     0.001,
     999999999.999,
   );
+  const quantityIncrement =
+    body.quantityIncrement === undefined
+      ? undefined
+      : body.quantityIncrement === null || body.quantityIncrement === ''
+        ? null
+        : decimal(
+            body.quantityIncrement,
+            'Quantity increment',
+            3,
+            0.001,
+            999999999.999,
+          );
   const openingStockQuantity = decimal(
     body.openingStockQuantity ?? '0',
     'Opening stock quantity',
@@ -99,6 +116,62 @@ export function validateProductInput(body: Record<string, unknown>): ProductInpu
       ? requiredText(body.sku, 'Product code', 64)
       : null;
 
+  let sellingUnits: SellingUnitConfig[] | undefined;
+  if (body.sellingUnits !== undefined) {
+    if (!Array.isArray(body.sellingUnits) || body.sellingUnits.length > 20) {
+      throw new HttpError(400, 'Selling units must be a list of up to 20 options.');
+    }
+    const seenUnits = new Set<string>();
+    sellingUnits = body.sellingUnits.map((entry) => {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new HttpError(400, 'Each selling unit must be an object.');
+      }
+      const option = entry as Record<string, unknown>;
+      const name = requiredText(option.name, 'Selling unit name', 64);
+      const key = name.toLowerCase();
+      if (key === 'original unit' || seenUnits.has(key)) {
+        throw new HttpError(400, 'Selling unit names must be unique and cannot be Original Unit.');
+      }
+      seenUnits.add(key);
+      const quantityIncrement =
+        option.quantityIncrement === undefined ||
+        option.quantityIncrement === null ||
+        option.quantityIncrement === ''
+          ? undefined
+          : decimal(
+              option.quantityIncrement,
+              'Selling unit quantity increment',
+              3,
+              0.001,
+              999999999.999,
+            );
+      const price =
+        option.price === undefined ||
+        option.price === null ||
+        option.price === ''
+          ? undefined
+          : decimal(
+              option.price,
+              'Selling unit price',
+              2,
+              0.01,
+              9999999999.99,
+            );
+      return {
+        name,
+        packSize: decimal(
+          option.packSize,
+          'Selling unit pack size',
+          3,
+          0.001,
+          999999999.999,
+        ),
+        ...(price === undefined ? {} : { price }),
+        ...(quantityIncrement === undefined ? {} : { quantityIncrement }),
+      };
+    });
+  }
+
   return {
     name: requiredText(body.name, 'Name', 160),
     sku,
@@ -108,6 +181,8 @@ export function validateProductInput(body: Record<string, unknown>): ProductInpu
     sellingPrice: decimal(body.sellingPrice, 'Selling price', 2, 0.01, 9999999999.99),
     mrp,
     sellingQuantity,
+    ...(quantityIncrement === undefined ? {} : { quantityIncrement }),
+    ...(sellingUnits === undefined ? {} : { sellingUnits }),
     openingStockQuantity,
     hsnCode,
     gstRate,

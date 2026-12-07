@@ -10,12 +10,17 @@ import {
   calculateItemTax,
   centsToMoney,
   configuredLineTotalCents,
+  configuredPackPriceCents,
   lineTotalCents,
   microsToUnitPrice,
   unitPriceMicros,
   validateGstSettings,
   validateInvoiceRequest,
 } from './billing-validation';
+import {
+  calculateSavedSellingUnitLine,
+  calculateSellingUnitLine,
+} from './selling-unit-calculation';
 import { PublicUser, StoredUser, UserRole } from './types';
 
 const secret = 'test-only-billing-jwt-secret-with-more-than-thirty-two-bytes';
@@ -159,6 +164,56 @@ class FakeBillingRepository implements BillingRepository {
 
   async findInvoiceById(id: string) {
     return [...this.saved.values()].find((invoice) => invoice.id === id) ?? null;
+  }
+
+  async updateInvoice(id: string, actorId: string, value: CreateInvoiceRequest) {
+    const existing = await this.findInvoiceById(id);
+    if (!existing || this.voided.has(id)) return null;
+    if (this.shouldFail) throw new Error('Injected database failure.');
+    const totalCents = value.items.reduce(
+      (sum, item) =>
+        sum + lineTotalCents(item.unitPrice ?? '2.50', item.quantity),
+      0n,
+    );
+    const paidCents = value.payments.reduce(
+      (sum, payment) => sum + BigInt(payment.amount.replace('.', '')),
+      0n,
+    );
+    if (paidCents !== totalCents) {
+      throw new HttpError(400, 'Payment total must equal the invoice total.');
+    }
+    const updated: Invoice = {
+      ...existing,
+      createdBy: actorId,
+      subtotal: centsToMoney(totalCents),
+      grandTotal: centsToMoney(totalCents),
+      discountAmount: value.discountAmount,
+      payments: value.payments,
+      items: value.items.map((item) => ({
+        id: '1',
+        productId: item.productId,
+        productName: 'Test Apple',
+        sku: 'APPLE-1',
+        unit: 'kg',
+        unitPrice: item.unitPrice ?? '2.50',
+        quantity: item.quantity,
+        lineTotal: centsToMoney(
+          lineTotalCents(item.unitPrice ?? '2.50', item.quantity),
+        ),
+        gstRate: '5.00',
+        taxableAmount: centsToMoney(
+          lineTotalCents(item.unitPrice ?? '2.50', item.quantity),
+        ),
+        cgstAmount: '0.00',
+        sgstAmount: '0.00',
+        igstAmount: '0.00',
+      })),
+    };
+    const key = [...this.saved.entries()].find(
+      ([, invoice]) => invoice.id === id,
+    )?.[0];
+    if (key) this.saved.set(key, updated);
+    return updated;
   }
 
   async listInvoices(limit: number) {
@@ -311,6 +366,35 @@ describe('billing API', () => {
       .expect(404);
   });
 
+  it('updates a saved invoice without allocating a new invoice number', async () => {
+    const beforeCount = billing.saved.size;
+    const created = await request(app)
+      .post('/invoices')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        ...validBody,
+        idempotencyKey: randomUUID(),
+      })
+      .expect(201);
+    const invoiceId = created.body.invoice.id as string;
+    const invoiceNumber = created.body.invoice.invoiceNumber as string;
+    const updated = await request(app)
+      .put(`/invoices/${invoiceId}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        ...validBody,
+        idempotencyKey: randomUUID(),
+        items: [{ productId: '10', quantity: '2', unitPrice: '3.00' }],
+        payments: [{ method: 'upi', amount: '6.00' }],
+      })
+      .expect(200);
+    equal(updated.body.invoice.invoiceNumber, invoiceNumber);
+    equal(updated.body.invoice.grandTotal, '6.00');
+    equal(updated.body.invoice.items[0].quantity, '2.000');
+    equal(updated.body.invoice.payments[0].method, 'upi');
+    equal(billing.saved.size, beforeCount + 1);
+  });
+
   it('allows only Admin to update GST settings and lets signed-in staff read them', async () => {
     await request(app).get('/settings/gst').expect(401);
     await request(app)
@@ -358,6 +442,7 @@ describe('billing API', () => {
   });
 
   it('replays the same invoice for a retried idempotency key', async () => {
+    const beforeCount = billing.saved.size;
     const body = {
       ...validBody,
       idempotencyKey: '550e8400-e29b-41d4-a716-446655440002',
@@ -379,7 +464,7 @@ describe('billing API', () => {
       .set('Authorization', `Bearer ${cashierToken}`)
       .send({ ...body, items: [{ productId: '10', quantity: '2.125' }] })
       .expect(409);
-    equal(billing.saved.size, 4);
+    equal(billing.saved.size, beforeCount + 1);
   });
 
   it('rejects empty, duplicate, invalid, and excessive-precision quantities', async () => {
@@ -482,6 +567,55 @@ describe('billing API', () => {
 });
 
 describe('decimal-safe billing calculations', () => {
+  it('reuses saved invoice price bases when product configuration changes', () => {
+    const savedMeasurement = calculateSavedSellingUnitLine({
+      snapshot: {
+        unit: 'g',
+        sellingUnit: 'gm',
+        packSize: '1.000',
+        unitMeasurement: '1 gm',
+        conversionFactor: '1.000',
+        priceBasisQuantity: '6.000',
+        priceBasisUnit: 'g',
+        priceBasisType: 'original_portion',
+        priceBasisPrice: '10.00',
+        unitPrice: '10.00',
+      },
+      quantity: '12.000',
+      productName: 'Loose Roses',
+      currentProductUnit: 'kg',
+    });
+
+    equal(savedMeasurement.unitPrice, '10.00');
+    equal(savedMeasurement.lineTotalCents, 2000n);
+    equal(savedMeasurement.stockQuantityMilli, 12n);
+    equal(savedMeasurement.priceBasisPrice, '10.00');
+    equal(savedMeasurement.priceBasisType, 'original_portion');
+
+    const savedConfiguredUnit = calculateSavedSellingUnitLine({
+      snapshot: {
+        unit: 'piece',
+        sellingUnit: 'Box',
+        packSize: '5.000',
+        unitMeasurement: '5 piece',
+        conversionFactor: '5.000',
+        priceBasisQuantity: '5.000',
+        priceBasisUnit: 'piece',
+        priceBasisType: 'configured_unit',
+        priceBasisPrice: '6.25',
+        unitPrice: '6.25',
+      },
+      quantity: '2.000',
+      productName: 'Soap',
+      currentProductUnit: 'piece',
+    });
+
+    equal(savedConfiguredUnit.lineTotalCents, 1250n);
+    equal(savedConfiguredUnit.stockQuantityMilli, 10000n);
+    equal(savedConfiguredUnit.unitPrice, '6.25');
+    equal(savedConfiguredUnit.sellingUnit, 'Box');
+  });
+
   it('requires a configured shop state before enabling GST', () => {
     throws(
       () =>
@@ -536,6 +670,185 @@ describe('decimal-safe billing calculations', () => {
     equal(
       centsToMoney(configuredLineTotalCents('10.00', '1.000', '3.000')),
       '3.33',
+    );
+  });
+
+  it('derives configured pack prices from the saved base price and pack size', () => {
+    equal(
+      centsToMoney(
+        configuredPackPriceCents('50.00', '500.000', '100.000')!,
+      ),
+      '250.00',
+    );
+    equal(
+      centsToMoney(
+        configuredPackPriceCents('120.00', '0.500', '1.000')!,
+      ),
+      '60.00',
+    );
+    equal(configuredPackPriceCents('50.00', '0.000', '100.000'), null);
+  });
+
+  it('calculates measurement quantities against the original sale portion', () => {
+    const roses = {
+      name: 'Roses',
+      unit: 'g',
+      sellingPrice: '10.00',
+      sellingQuantity: '6.000',
+      sellingUnits: [],
+    };
+    const sixGrams = calculateSellingUnitLine({
+      product: roses,
+      selectedUnit: 'gm',
+      quantity: '6',
+    });
+    equal(sixGrams.unitPrice, '10.00');
+    equal(sixGrams.lineTotalCents, 1000n);
+    equal(sixGrams.stockQuantityMilli, 6000n);
+    equal(sixGrams.priceBasisQuantity, '6.000');
+    equal(sixGrams.priceBasisType, 'original_portion');
+
+    const sixGramsAsKilograms = calculateSellingUnitLine({
+      product: roses,
+      selectedUnit: 'kg',
+      quantity: '0.006',
+    });
+    equal(sixGramsAsKilograms.unitPrice, '10.00');
+    equal(sixGramsAsKilograms.lineTotalCents, 1000n);
+    equal(sixGramsAsKilograms.stockQuantityMilli, 6000n);
+    equal(sixGramsAsKilograms.unitMeasurement, '1 kg');
+
+    const oneKilogram = calculateSellingUnitLine({
+      product: {
+        ...roses,
+        sellingUnits: [{ name: 'kg', packSize: '1000.000' }],
+      },
+      selectedUnit: 'kg',
+      quantity: '1',
+    });
+    equal(oneKilogram.unitPrice, '10.00');
+    equal(oneKilogram.lineTotalCents, 166667n);
+    equal(oneKilogram.stockQuantityMilli, 1000000n);
+    equal(oneKilogram.conversionFactor, '1000.000');
+  });
+
+  it('uses the exact configured metric conversions for litres and millilitres', () => {
+    const oil = {
+      name: 'Oil',
+      unit: 'ml',
+      sellingPrice: '20.00',
+      sellingQuantity: '1000.000',
+      sellingUnits: [{ name: 'litre', packSize: '1000.000' }],
+    };
+    const halfLitre = calculateSellingUnitLine({
+      product: oil,
+      selectedUnit: 'litre',
+      quantity: '0.5',
+    });
+    equal(halfLitre.lineTotalCents, 1000n);
+    equal(halfLitre.stockQuantityMilli, 500000n);
+    equal(halfLitre.unitMeasurement, '1 litre');
+  });
+
+  it('uses configured count-unit prices and derives unpriced pack totals exactly', () => {
+    const product = {
+      name: 'Tea',
+      unit: 'g',
+      sellingPrice: '10.00',
+      sellingQuantity: '6.000',
+      sellingUnits: [
+        { name: 'Packet', packSize: '6.000', price: '12.00' },
+        { name: 'Box', packSize: '12.000' },
+        { name: 'Bag', packSize: '6.000', price: '8.25' },
+      ],
+    };
+    const packets = calculateSellingUnitLine({
+      product,
+      selectedUnit: 'Packet',
+      quantity: '3',
+    });
+    equal(packets.unitPrice, '12.00');
+    equal(packets.lineTotalCents, 3600n);
+    equal(packets.stockQuantityMilli, 18000n);
+
+    const boxes = calculateSellingUnitLine({
+      product,
+      selectedUnit: 'Box',
+      quantity: '2',
+    });
+    equal(boxes.unitPrice, '10.00');
+    equal(boxes.lineTotalCents, 4000n);
+    equal(boxes.stockQuantityMilli, 24000n);
+
+    const bags = calculateSellingUnitLine({
+      product,
+      selectedUnit: 'Bag',
+      quantity: '2',
+    });
+    equal(bags.lineTotalCents, 1650n);
+    equal(bags.priceBasisType, 'configured_unit');
+
+    const defaultPacket = calculateSellingUnitLine({
+      product: {
+        name: 'Roses',
+        unit: 'g',
+        sellingPrice: '10.00',
+        sellingQuantity: '6.000',
+        sellingUnits: [],
+      },
+      selectedUnit: 'Packet',
+      quantity: '1',
+    });
+    equal(defaultPacket.unitPrice, '10.00');
+    equal(defaultPacket.lineTotalCents, 1000n);
+    equal(defaultPacket.stockQuantityMilli, 6000n);
+    equal(defaultPacket.packSize, '6.000');
+  });
+
+  it('preserves original portions and rejects incompatible implicit conversions', () => {
+    const original = calculateSellingUnitLine({
+      product: {
+        name: 'Roses',
+        unit: 'g',
+        sellingPrice: '10.00',
+        sellingQuantity: '6.000',
+        sellingUnits: [],
+      },
+      selectedUnit: 'Original Unit',
+      quantity: '6',
+    });
+    equal(original.unitPrice, '10.00');
+    equal(original.lineTotalCents, 1000n);
+    equal(original.stockQuantityMilli, 6000n);
+    equal(original.unitMeasurement, '6 gm');
+    equal(original.conversionFactor, '1.000');
+    const twoOriginalPortions = calculateSellingUnitLine({
+      product: {
+        name: 'Roses',
+        unit: 'g',
+        sellingPrice: '10.00',
+        sellingQuantity: '6.000',
+        sellingUnits: [],
+      },
+      selectedUnit: 'Original Unit',
+      quantity: '12',
+    });
+    equal(twoOriginalPortions.lineTotalCents, 2000n);
+    equal(twoOriginalPortions.stockQuantityMilli, 12000n);
+    throws(
+      () =>
+        calculateSellingUnitLine({
+          product: {
+            name: 'Tea',
+            unit: 'piece',
+            sellingPrice: '5.00',
+            sellingQuantity: '1.000',
+            sellingUnits: [],
+          },
+          selectedUnit: 'gm',
+          quantity: '1',
+        }),
+      /no matching gm stock conversion configured/,
     );
   });
 

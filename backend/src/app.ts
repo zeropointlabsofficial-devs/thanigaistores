@@ -617,6 +617,24 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
+  app.put(
+    '/invoices/:id',
+    requireAuthentication,
+    async (request, response) => {
+      const id = invoiceIdParam(request);
+      const user = request.authenticatedUser;
+      if (!user) throw new HttpError(401, 'Authentication required.');
+      const invoiceRequest = validateInvoiceRequest(requestBody(request));
+      const invoice = await billing.updateInvoice(
+        id,
+        user.id,
+        invoiceRequest,
+      );
+      if (!invoice) throw new HttpError(404, 'Invoice not found or already voided.');
+      response.status(200).json({ invoice });
+    },
+  );
+
   app.delete(
     '/admin/invoices/:id',
     requireAuthentication,

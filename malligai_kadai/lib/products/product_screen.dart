@@ -326,6 +326,7 @@ class _ProductScreenState extends State<ProductScreen> {
           sellingPrice: sellingPrice,
           mrp: product.mrp,
           sellingQuantity: product.sellingQuantity,
+          quantityIncrement: product.quantityIncrement,
           gstRate: product.gstRate,
         ),
       );
@@ -1066,6 +1067,9 @@ class _ProductEditorDialogState extends State<_ProductEditorDialog> {
       'sellingQuantity': TextEditingController(
         text: product?.sellingQuantity ?? '1',
       ),
+      'quantityIncrement': TextEditingController(
+        text: product?.quantityIncrement ?? '',
+      ),
       'openingStockQuantity': TextEditingController(
         text: product?.openingStockQuantity ?? '0',
       ),
@@ -1128,6 +1132,8 @@ class _ProductEditorDialogState extends State<_ProductEditorDialog> {
         sellingPrice: _controllers['sellingPrice']!.text,
         mrp: _controllers['mrp']!.text,
         sellingQuantity: _controllers['sellingQuantity']!.text,
+        quantityIncrement: _controllers['quantityIncrement']!.text,
+        sellingUnits: widget.product?.sellingUnits ?? const [],
         openingStockQuantity: _controllers['openingStockQuantity']!.text,
         hsnCode: _controllers['hsnCode']!.text,
         gstRate: _controllers['gstRate']!.text,

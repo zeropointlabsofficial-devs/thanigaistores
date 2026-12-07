@@ -385,6 +385,33 @@ class HttpAuthGateway implements AuthGateway, StockGateway {
   }
 
   @override
+  Future<SavedInvoice> updateInvoice({
+    required String id,
+    required String idempotencyKey,
+    required List<InvoiceCartItem> items,
+    required String saleStateCode,
+    String discountAmount = '0.00',
+    required List<InvoicePayment> payments,
+    String invoiceType = 'retail',
+    String customerName = '',
+    String customerAddress = '',
+    String customerGstin = '',
+    String placeOfSupply = '',
+  }) => _billing.updateInvoice(
+    id: id,
+    idempotencyKey: idempotencyKey,
+    items: items,
+    saleStateCode: saleStateCode,
+    discountAmount: discountAmount,
+    payments: payments,
+    invoiceType: invoiceType,
+    customerName: customerName,
+    customerAddress: customerAddress,
+    customerGstin: customerGstin,
+    placeOfSupply: placeOfSupply,
+  );
+
+  @override
   Future<List<SavedInvoice>> listInvoices({int limit = 50}) =>
       _billing.listInvoices(limit: limit);
 

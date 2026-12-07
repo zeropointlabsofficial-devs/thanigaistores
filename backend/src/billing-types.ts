@@ -2,6 +2,7 @@ export interface RequestedInvoiceItem {
   productId: string;
   quantity: string;
   unitPrice?: string;
+  sellingUnit?: string;
   hsnCode?: string;
   gstRate?: string;
 }
@@ -46,6 +47,14 @@ export interface InvoiceItem {
   productName: string;
   sku: string;
   unit: string;
+  sellingUnit?: string;
+  packSize?: string;
+  unitMeasurement?: string;
+  conversionFactor?: string;
+  priceBasisQuantity?: string;
+  priceBasisUnit?: string;
+  priceBasisType?: string;
+  priceBasisPrice?: string;
   unitPrice: string;
   quantity: string;
   lineTotal: string;
@@ -98,6 +107,11 @@ export interface BillingRepository {
     createdBy: string,
     request: CreateInvoiceRequest,
   ): Promise<{ invoice: Invoice; replayed: boolean }>;
+  updateInvoice(
+    id: string,
+    actorId: string,
+    request: CreateInvoiceRequest,
+  ): Promise<Invoice | null>;
   findInvoiceById(id: string): Promise<Invoice | null>;
   listInvoices(limit: number): Promise<Invoice[]>;
   voidInvoice(id: string, actorId: string): Promise<boolean>;
